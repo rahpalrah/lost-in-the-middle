@@ -474,3 +474,30 @@ def test_ollama_reasoner_speaks_the_openai_compatible_api() -> None:
     assert seen[0]["path"] == "/v1/chat/completions" and seen[0]["model"] == "qwen2.5:7b"
     assert seen[0]["max_tokens"] == 160 and seen[0]["temperature"] == 0.0
     assert "12 million" in r["answer"] and r["models"] == ["ollama:qwen2.5:7b"]
+
+
+def test_thinking_blocks_are_removed_before_parsing(index: DocIndex) -> None:
+    llm = LLMReasoner(
+        FakeLLM(
+            "<think>The cap might be 99? Let me check E1.</think>\nThe cap is 12 million dollars [E1]."
+        ),
+        "q",
+    )
+    r = Engine(index, llm=llm).ask("What is the liability cap for Service Osprey-208?")
+    assert r["answer"].startswith("The cap is 12 million") and not r["verification"]["unsupported"]
+    refusal = LLMReasoner(FakeLLM("<think>nothing about carbon</think> NOT FOUND"), "q")
+    assert Engine(index, llm=refusal).ask("What is the term?")["status"] == "not_found"
+    cut = LLMReasoner(FakeLLM("<think>still thinking when the token limit hit"), "q")
+    assert Engine(index, llm=cut).ask("What is the term?")["status"] == "not_found"
+
+
+def test_qwen3_thinking_models_get_the_no_think_switch() -> None:
+    from longdoc.rm3 import make_llm
+
+    thinking = make_llm(
+        "ollama", model="qwen3:4b", base_url="http://127.0.0.1:9/v1", max_tokens=300
+    )
+    instruct = make_llm("ollama", model="qwen3:4b-instruct", base_url="http://127.0.0.1:9/v1")
+    assert thinking is not None and instruct is not None
+    assert thinking.suffix == " /no_think" and thinking.max_tokens == 300
+    assert instruct.suffix == ""

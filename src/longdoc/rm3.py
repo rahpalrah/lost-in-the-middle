@@ -993,10 +993,17 @@ class LLMReasoner:
     )
 
     def __init__(
-        self, client: Any, model: str, *, name: str | None = None, max_tokens: int = 160
+        self,
+        client: Any,
+        model: str,
+        *,
+        name: str | None = None,
+        max_tokens: int = 160,
+        suffix: str = "",
     ) -> None:
         self.client, self.model, self.max_tokens = client, model, max_tokens
         self.name = name or model
+        self.suffix = suffix  # e.g. Qwen3's /no_think switch
 
     def reason(
         self,
@@ -1018,7 +1025,7 @@ class LLMReasoner:
             mem = f"<verified_memory>\n{facts}\n</verified_memory>\n"
         user = (
             f"{mem}<evidence>\n" + "\n".join(lines) + "\n</evidence>\n"
-            f"<question>{task.text}</question>"
+            f"<question>{task.text}</question>{self.suffix}"
         )
         msg = self.client.beta.messages.create(
             model=self.model,
@@ -1027,6 +1034,8 @@ class LLMReasoner:
             messages=[{"role": "user", "content": user}],
         )
         text = "".join(getattr(b, "text", "") for b in getattr(msg, "content", [])).strip()
+        # reasoning models (Qwen3, DeepSeek-R1) may prepend <think>...</think>; keep only the answer
+        text = re.sub(r"<think>.*?(</think>|$)", "", text, flags=re.S | re.I).strip()
         usage = getattr(msg, "usage", None)
         valid = {it.eid for it in items}
         cited = [e for e in dict.fromkeys(_CITE.findall(text)) if e in valid]
@@ -1530,6 +1539,7 @@ def make_llm(
     model_path: str | None = None,
     base_url: str | None = None,
     n_ctx: int = 4096,
+    max_tokens: int = 160,
 ) -> LLMReasoner | None:
     """``none`` | ``local`` (llama.cpp GGUF) | ``ollama`` | ``openai`` | ``anthropic``."""
     if kind in ("", "none", None):
@@ -1539,7 +1549,7 @@ def make_llm(
 
         path = model_path or os.environ.get("RM3_MODEL_PATH") or DEFAULT_MODEL_PATH
         client = LlamaCppClient(path, n_ctx=n_ctx)
-        return LLMReasoner(client, "local", name=client.model_name)
+        return LLMReasoner(client, "local", name=client.model_name, max_tokens=max_tokens)
     if kind == "ollama":
         from longdoc.openai_client import OpenAIClient
 
@@ -1548,7 +1558,15 @@ def make_llm(
         ollama = OpenAIClient(
             api_key="ollama", base_url=url, token_param="max_tokens", temperature=0.0
         )
-        return LLMReasoner(ollama, name, name=f"ollama:{name}")
+        # Qwen3 thinking models: the documented "/no_think" switch asks for a direct answer
+        no_think = (
+            " /no_think"
+            if name.lower().startswith("qwen3") and "instruct" not in name.lower()
+            else ""
+        )
+        return LLMReasoner(
+            ollama, name, name=f"ollama:{name}", max_tokens=max_tokens, suffix=no_think
+        )
     if kind in ("openai", "anthropic"):
         from longdoc.providers import make_client
 
@@ -1558,6 +1576,7 @@ def make_llm(
             make_client(kind, base_url=base_url) if kind == "openai" else make_client(kind),
             model,
             name=f"{kind}:{model}",
+            max_tokens=max_tokens,
         )
     raise SystemExit(f"unknown --llm {kind!r}")
 
@@ -2743,6 +2762,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     ap.add_argument("--base-url", help="Server URL for --llm ollama/openai")
     ap.add_argument("--n-ctx", type=int, default=4096, help="Context window for --llm local")
+    ap.add_argument("--max-tokens", type=int, default=160, help="Answer length limit for the LLM")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("ingest", help="Ingest a PDF/TXT/MD file")
     p.add_argument("file")
@@ -2780,6 +2800,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         model_path=args.model_path,
         base_url=args.base_url,
         n_ctx=args.n_ctx,
+        max_tokens=args.max_tokens,
     )
     profile = store.profile(llm.name) if llm else None
     if args.cmd == "ingest":
