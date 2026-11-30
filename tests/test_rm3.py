@@ -501,3 +501,61 @@ def test_qwen3_thinking_models_get_the_no_think_switch() -> None:
     assert thinking is not None and instruct is not None
     assert thinking.suffix == " /no_think" and thinking.max_tokens == 300
     assert instruct.suffix == ""
+
+
+class FailingLLM(FakeLLM):
+    """Fails like an overloaded Ollama, on both the plain and the streaming call."""
+
+    def __init__(self, reply: str) -> None:
+        super().__init__(reply)
+        self.beta = SimpleNamespace(
+            messages=SimpleNamespace(create=self._create, stream=self._create)
+        )
+
+    def _create(self, **kw: Any) -> Any:
+        from longdoc.http import ProviderServerError
+
+        raise ProviderServerError(
+            "The provider returned HTTP 503.",
+            status=503,
+            provider_message="server busy, please try again",
+        )
+
+
+def test_a_failing_comparison_does_not_lose_the_rm3_answer(index: DocIndex) -> None:
+    from longdoc.rm3 import baseline_ask, make_baseline
+
+    llm = LLMReasoner(FailingLLM(""), "q")
+    b = baseline_ask(make_baseline(index, llm), "What is the liability cap for Service Osprey-208?")
+    assert b["answer"].startswith("(traditional RAG failed:")
+    assert "server busy" in b["error"] and "ollama ps" in b["error"]
+
+
+def test_cli_explains_model_errors(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from longdoc import rm3
+
+    doc = tmp_path / "c.txt"
+    doc.write_text(PAGES[2])
+    monkeypatch.setattr(rm3, "make_llm", lambda *a, **k: LLMReasoner(FailingLLM(""), "q"))
+    code = rm3.main(
+        [
+            "--store",
+            str(tmp_path / "s"),
+            "--llm",
+            "ollama",
+            "ask",
+            str(doc),
+            "What is the liability cap for Service Osprey-208?",
+        ]
+    )
+    err = capsys.readouterr().err
+    assert code == 2 and "HTTP 503" in err and "server busy" in err and "Traceback" not in err
+
+
+def test_string_error_bodies_keep_their_message() -> None:
+    from longdoc.http import classify_error
+
+    e = classify_error(503, {"error": "server busy, please try again"}, {})
+    assert e.provider_message == "server busy, please try again"

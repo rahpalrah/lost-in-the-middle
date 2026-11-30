@@ -160,6 +160,8 @@ Transport = Callable[[str, Mapping[str, str], Mapping[str, Any]], Response]
 def classify_error(status: int, body: Any, headers: Mapping[str, str]) -> ProviderError:
     """Turn an HTTP error response into the right :class:`ProviderError`."""
     err = body.get("error") if isinstance(body, dict) else None
+    if isinstance(err, str):  # e.g. Ollama: {"error": "server busy, please try again"}
+        err = {"message": err}
     if not isinstance(err, dict):
         err = {}
     code = err.get("code") if isinstance(err.get("code"), str) else None

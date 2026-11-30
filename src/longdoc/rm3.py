@@ -75,6 +75,7 @@ from pathlib import Path
 from typing import Any
 
 from longdoc.chunking import is_heading
+from longdoc.exceptions import LongDocError
 from longdoc.extractive import _GENERIC_STEMS as _EVERYDAY
 from longdoc.extractive import NOT_FOUND_TEXT as BASELINE_NOT_FOUND
 from longdoc.extractive import split_sentences
@@ -1656,10 +1657,38 @@ class Store:
 # -- traditional RAG baseline ------------------------------------------------------------------------
 
 
+def describe_error(exc: BaseException) -> str:
+    """A short, safe explanation of a model or network failure, with a hint for local servers."""
+    from longdoc.http import ProviderConnectionError, ProviderError
+
+    text = str(exc)
+    detail = getattr(exc, "provider_message", None)
+    if detail:
+        text += f" Server said: {detail}"
+    if isinstance(exc, ProviderConnectionError):
+        text += " Is the model server running (for Ollama: the tray app or `ollama serve`)?"
+    elif isinstance(exc, ProviderError) and getattr(exc, "status", None) == 503:
+        text += (
+            " A local server answers 503 when it is busy, still loading the model, or short of "
+            "memory: run `ollama ps`, wait a moment and retry, or use a smaller context."
+        )
+    return text
+
+
 def baseline_ask(qa: Any, question: str) -> dict[str, Any]:
     """Traditional parent-child RAG from the longdoc library (same reasoner type)."""
     t0 = time.perf_counter()
-    answer = qa.ask(question)
+    try:
+        answer = qa.ask(question)
+    except Exception as exc:  # report the comparison's failure; the RM3 answer stands
+        return {
+            "answer": f"(traditional RAG failed: {describe_error(exc)})",
+            "error": describe_error(exc),
+            "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
+            "context_tokens": 0,
+            "citations": [],
+            "model": None,
+        }
     ms = (time.perf_counter() - t0) * 1000
     return {
         "answer": answer.text,
@@ -2609,6 +2638,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._err(404, "not_found", "No such route.")
         except json.JSONDecodeError:
             return self._err(400, "bad_request", "Invalid JSON.")
+        except LongDocError as exc:  # the model server failed: explain, do not hide it
+            return self._err(502, "model_error", describe_error(exc)[:500])
         except (ValueError, OSError) as exc:
             return self._err(422, "invalid_request", str(exc)[:300])
         except Exception as exc:  # report, never leak a traceback
@@ -2793,6 +2824,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.cmd == "ask" and args.server:
         return _remote_ask(args)
+    try:
+        return _run(args)
+    except LongDocError as exc:
+        print(f"error: {describe_error(exc)}", file=sys.stderr)
+        return 2
+
+
+def _run(args: argparse.Namespace) -> int:
     store = Store(args.store)
     llm = make_llm(
         args.llm,
