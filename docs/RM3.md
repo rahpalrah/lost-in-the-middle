@@ -165,7 +165,24 @@ Not built: OCR (needs an external OCR engine), a full entity-relationship graph.
 
 ## Position study at 30 items
 
-Running; results will be added here.
+Phi-3.5, 11 questions, the right evidence among 30 near-duplicates (~3,500 tokens): correct
+10/11 when first, **11/11 in the middle**, 11/11 last. No middle loss at this size either (the one
+miss is at the start). Together with the 10-item study: for this model and these context sizes,
+position-aware ordering has nothing measurable to correct; RM3's benefit comes from small focused
+contexts, decomposition, bridging and verification. Same run: 16/18 planted facts, 7% unsupported
+claims, median 8.4 s per answer.
+
+## Synthesis with a real model: kept off by default
+
+Tested with Phi-3.5 on "What is the general liability cap, and is there a different cap for data
+protection breaches?": the merged answer passed verification but was **wrong** (it called the
+3x data-protection cap the general cap). The verifier checks that every number is in the cited
+evidence; it cannot detect a correct number attached to the wrong subject. So `--synthesize` stays
+opt-in, and the default answer lists each part with its own citations.
+
+Also seen: splitting "When does the agreement start and how long is the initial term?" into two
+parts made the first part come back NOT FOUND, although the start date is in the same sentence
+as the term. Decomposition is a rule, and it can hurt questions whose parts share one sentence.
 
 ## Limits
 
