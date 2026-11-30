@@ -265,10 +265,47 @@ def test_llm_answers_are_parsed_and_verified(index: DocIndex) -> None:
     assert Engine(index, llm=none).ask("What is the term?")["status"] == "not_found"
 
 
+def test_verifier_separates_hallucinated_and_under_cited_claims(index: DocIndex) -> None:
+    from longdoc.rm3 import Finding, verify
+
+    items = {
+        "E1": Evidence(
+            "E1", next(i for i, s in enumerate(index.slices) if "Kestrel-417" in s.text), "", 1, "x"
+        ),
+        "E2": Evidence(
+            "E2",
+            next(i for i, s in enumerate(index.slices) if "VX-5312 is 57" in s.text),
+            "",
+            1,
+            "x",
+        ),
+    }
+    page = index.slices[items["E2"].idx].page
+
+    def check(text: str, cited: list[str]) -> dict[str, Any]:
+        return verify(
+            [Finding(text, cited, False, "m")],
+            items,
+            index,
+            "What is the budget for Project Kestrel-417?",
+        )
+
+    ok = check(f"Under code VX-5312 the budget is 57 million [E2] (page {page}).", ["E2"])
+    assert ok["supported"] == 1 and not ok["unsupported"] and not ok["under_cited"]
+    under = check("Project Kestrel-417 has a budget of 57 million [E1].", ["E1"])
+    assert under["under_cited"] and not under["unsupported"]  # 57 is in E2, which was not cited
+    made_up = check("The budget is 75 million [E2].", ["E2"])
+    assert made_up["unsupported"]
+
+
 def test_conflicts_missed_by_the_llm_are_added(index: DocIndex) -> None:
     llm = LLMReasoner(FakeLLM("The notice period is 30 days [E1]."), "fake")
     r = Engine(index, llm=llm).ask("What is the notice period for Service Heron-552?")
     assert "90 days" in r["answer"] and r["status"] == "conflict"
+    # mentioning a value without citing its evidence does not count as reporting it
+    dismissive = LLMReasoner(FakeLLM("It is 30 days [E1]. NOT FOUND for 90 days."), "fake")
+    r = Engine(index, llm=dismissive).ask("What is the notice period for Service Heron-552?")
+    assert "Note: the document also states" in r["answer"]
 
 
 def test_items_out_of_context_cannot_be_cited(index: DocIndex) -> None:

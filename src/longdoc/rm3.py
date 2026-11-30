@@ -1049,31 +1049,53 @@ class LLMReasoner:
 # -- verification, coverage and positional passes (M5, M6) ----------------------------------------
 
 
-def verify(findings: list[Finding], items: dict[str, Evidence], index: DocIndex) -> dict[str, Any]:
-    """Every numeric or cited claim must be backed by the evidence it cites."""
+def verify(
+    findings: list[Finding], items: dict[str, Evidence], index: DocIndex, question: str = ""
+) -> dict[str, Any]:
+    """Check every numeric or cited claim against the evidence.
+
+    * supported: each number is in the cited evidence (its text, page or heading) or the question;
+    * under-cited: a number is in the context, but not in the evidence the claim cites
+      (a citation-completeness problem, not an invented fact);
+    * unsupported: a number appears nowhere in the context (hallucinated), or nothing is cited.
+    """
     claims = supported = 0
     unsupported: list[str] = []
+    under_cited: list[str] = []
     invalid: list[str] = []
+    allowed_q = _numbers(question)
+
+    def numbers_of(eids: Sequence[str]) -> set[str]:
+        out: set[str] = set()
+        for c in eids:
+            if c in items:
+                sl = index.slices[items[c].idx]
+                out |= _numbers(f"{sl.text} {sl.heading} {sl.page or ''}")
+        return out
+
+    context_numbers = numbers_of(list(items))
     for f in findings:
         if f.not_found:
             continue
         for sentence in split_sentences(f.text.replace('" [', '"[')) or [f.text]:
             cites = _CITE.findall(sentence) or (f.cited if len(f.cited) == 1 else [])
-            nums = _numbers(sentence)
+            nums = _numbers(sentence) - allowed_q
             if not nums and not cites:
                 continue
             claims += 1
             bad = [c for c in cites if c not in items]
             invalid += bad
-            evidence = " ".join(index.slices[items[c].idx].text for c in cites if c in items)
-            ok = bool(cites) and not bad and all(n in _numbers(evidence) for n in nums)
-            if ok:
+            cited_numbers = numbers_of(cites)
+            if cites and not bad and nums <= cited_numbers:
                 supported += 1
+            elif cites and not bad and nums <= context_numbers:
+                under_cited.append(sentence[:200])
             else:
                 unsupported.append(sentence[:200])
     return {
         "claims": claims,
         "supported": supported,
+        "under_cited": under_cited,
         "unsupported": unsupported,
         "invalid_citations": sorted(set(invalid)),
     }
@@ -1248,7 +1270,7 @@ class Engine:
             findings.append(finding)
             all_items.update({it.eid: it for it in items})
         t = time.perf_counter()
-        verification = verify(findings, all_items, self.index)
+        verification = verify(findings, all_items, self.index, rewritten)
         t = tick("verify", t)
         answered = [f for f in findings if not f.not_found]
         if not answered:
@@ -1421,21 +1443,23 @@ class Engine:
                         pseudo.append((0.0, cov_s, it.position, s, it))
             conflict = _detect_conflict(task, pseudo, idx)
             if conflict:
-                missing = [v for v in conflict["values"] if not set(v) & _numbers(finding.text)]
+                stated: set[str] = set()  # values asserted, not dismissed ("NOT FOUND for 90 days")
+                for sent in split_sentences(finding.text):
+                    if not re.search(r"not found|does not|no evidence|cannot", sent, re.I):
+                        stated |= _numbers(sent)
+                # a value counts as reported only if its evidence is cited and the value is stated
+                unreported = [
+                    (sent, eid)
+                    for sent, eid, vals in zip(
+                        conflict["sentences"], conflict["eids"], conflict["values"], strict=True
+                    )
+                    if eid not in finding.cited or not set(vals) & stated
+                ]
                 finding.conflict = conflict
-                if missing:
+                if unreported:
                     finding.text += (
                         " Note: the document also states "
-                        + " and ".join(
-                            f'"{s}" [{e}]'
-                            for s, e, v in zip(
-                                conflict["sentences"],
-                                conflict["eids"],
-                                conflict["values"],
-                                strict=True,
-                            )
-                            if not set(v) & _numbers(finding.text)
-                        )
+                        + " and ".join(f'"{sent}" [{eid}]' for sent, eid in unreported)
                         + "."
                     )
                     finding.cited = list(dict.fromkeys(finding.cited + conflict["eids"]))
@@ -2055,6 +2079,7 @@ def run_bench(
                         else None,
                         "claims": r["verification"]["claims"],
                         "unsupported": len(r["verification"]["unsupported"]),
+                        "under_cited": len(r["verification"]["under_cited"]),
                         "conflict_flagged": r["status"] == "conflict",
                         "stable": all(s["stable"] for s in r["subtasks"]),
                         "max_depth": max(s["recursion_depth"] for s in r["subtasks"]),
@@ -2136,6 +2161,9 @@ def summarize(rows: list[dict[str, Any]], ingest_ms: list[float]) -> dict[str, A
         out.update(
             mandatory_coverage=round(statistics.fmean(covs), 3) if covs else None,
             unsupported_claim_rate=round(sum(r["unsupported"] for r in rows) / claims, 4)
+            if claims
+            else 0.0,
+            under_cited_rate=round(sum(r.get("under_cited", 0) for r in rows) / claims, 4)
             if claims
             else 0.0,
             conflict_detection=acc([{**r, "correct": r["conflict_flagged"]} for r in contra])
@@ -2341,6 +2369,7 @@ def print_report(report: dict[str, Any]) -> None:
     line("citation precision", lambda s: s["citation_precision"])
     line("mandatory coverage", lambda s: s.get("mandatory_coverage"))
     line("unsupported-claim rate", lambda s: s.get("unsupported_claim_rate"))
+    line("under-cited claim rate", lambda s: s.get("under_cited_rate"))
     line("positional stability", lambda s: s.get("positional_stability"))
     line("latency p50 (ms)", lambda s: s["latency_ms"]["p50"])
     line("latency p95 (ms)", lambda s: s["latency_ms"]["p95"])
