@@ -593,3 +593,129 @@ def test_cli_shows_which_claims_failed_verification(
         ]
     )
     assert "! not supported by the cited evidence: The cap is 99 million" in capsys.readouterr().out
+
+
+# -- collections, list mode, large-document loading ---------------------------------------------
+
+JUDGMENTS = {
+    "2025/a_v_state.txt": "Anticipatory Bail\n\nThe court granted anticipatory bail under Section 438.\n\n"
+    + FILLER * 3,
+    "2025/b_v_union.txt": "Tax Appeal\n\nThe appeal concerns income tax assessment.\n\n"
+    + FILLER * 3,
+    "2025/c_v_state.txt": "Bail\n\nAnticipatory bail was refused because custody was needed.\n\n"
+    + "Later, anticipatory bail conditions were discussed again.\n\n"
+    + FILLER,
+    "2024/old.txt": "Old Matter\n\nAnticipatory bail is mentioned here too.\n\n" + FILLER,
+}
+
+
+def make_zip(path: Path) -> Path:
+    import zipfile
+
+    with zipfile.ZipFile(path, "w") as z:
+        for name, text in JUDGMENTS.items():
+            z.writestr(f"judgments/{name}", text)
+        z.writestr("judgments/2025/notes.bin", b"\x00\x01")  # not a document: ignored
+    return path
+
+
+def test_collections_from_folder_and_zip_cite_their_files(tmp_path: Path) -> None:
+    folder = tmp_path / "judgments"
+    for name, text in JUDGMENTS.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(text)
+    store = Store(tmp_path / "store")
+    idx = store.ingest_file(folder)
+    assert idx.meta["files"] == 4 and idx.sources()[0] == "2024/old.txt"
+    zipped = store.ingest_file(make_zip(tmp_path / "j.zip") / "judgments" / "2025")
+    assert zipped.meta["files"] == 3 and all(
+        s.source.startswith(("a_", "b_", "c_")) for s in zipped.slices
+    )
+    r = Engine(zipped).ask("Why was anticipatory bail refused?")
+    assert r["citations"] and r["citations"][0]["source"] == "c_v_state.txt"
+    assert "custody" in r["answer"]
+    # the store lists documents from small .meta files
+    assert {d["doc_id"] for d in store.list()} == {idx.doc_id, zipped.doc_id}
+    assert (tmp_path / "store" / "docs" / f"{zipped.doc_id}.meta").exists()
+
+
+def test_list_mode_is_complete_and_grouped_by_file(tmp_path: Path) -> None:
+    from longdoc.rm3 import list_matches
+
+    idx = Store(tmp_path).ingest_file(make_zip(tmp_path / "j.zip"))
+    res = list_matches(idx, "anticipatory bail")
+    assert res["grouped_by"] == "file"
+    assert {g["group"] for g in res["groups"]} == {
+        "judgments/2025/c_v_state.txt",
+        "judgments/2024/old.txt",
+        "judgments/2025/a_v_state.txt",
+    }
+    assert res["files_matched"] == 3 and all(
+        g["snippets"] for g in res["groups"]
+    )  # .txt files have no page numbers
+    assert "anticipatory bail" in res["groups"][0]["snippets"][0]["text"].lower()
+    phrase = list_matches(idx, '"income tax"')
+    assert [g["group"] for g in phrase["groups"]] == ["judgments/2025/b_v_union.txt"]
+    assert list_matches(idx, "tax custody")["groups"] == []  # all words must occur together
+    assert len(list_matches(idx, "tax custody", require_all=False)["groups"]) == 2
+    assert list_matches(idx, "what is")["groups"] == []  # only question words
+
+
+def test_zip_upload_becomes_a_collection(tmp_path: Path) -> None:
+    store = Store(tmp_path)
+    idx = store.ingest_bytes(make_zip(tmp_path / "up.zip").read_bytes(), "up.zip")
+    assert idx.meta["files"] == 4 and idx.name == "up"
+
+
+def test_index_reload_uses_cached_tokens_and_keeps_sources(tmp_path: Path) -> None:
+    store = Store(tmp_path)
+    idx = store.ingest_file(make_zip(tmp_path / "j.zip"))
+    data = json.loads((tmp_path / "docs" / f"{idx.doc_id}.json").read_text())
+    assert len(data["tokens"]) == len(data["slices"])
+    again = DocIndex.from_json(data)
+    assert again.tokens == idx.tokens and again.page_sources == idx.page_sources
+    assert [s.source for s in again.slices] == [s.source for s in idx.slices]
+
+
+def test_old_store_files_still_load(index: DocIndex) -> None:
+    data = index.to_json()
+    data.pop("tokens")
+    data["version"] = 1
+    old = DocIndex.from_json(data)
+    assert old.tokens == index.tokens
+
+
+def test_unreadable_files_are_reported_not_fatal(tmp_path: Path) -> None:
+    folder = tmp_path / "docs_in"
+    folder.mkdir()
+    (folder / "good.txt").write_text(PAGES[2])
+    (folder / "bad.pdf").write_bytes(b"not a pdf")
+    idx = Store(tmp_path / "s").ingest_file(folder)
+    assert idx.meta["files"] == 1 and idx.meta["skipped_files"][0]["file"] == "bad.pdf"
+
+
+def test_heading_only_evidence_is_dropped(index: DocIndex) -> None:
+    doc = Document.from_text(
+        "# Liability Cap\n\nThe parties shall cooperate in good faith at all times.\n\n"
+        "# Fees\n\nThe liability cap is two times the annual fees."
+    )
+    r = Engine(DocIndex.build("h", "h", doc)).ask("What is the liability cap?")
+    texts = [e["text"] for e in r["subtasks"][0]["evidence"]]
+    assert all("cooperate in good faith" not in t for t in texts)
+    assert "two times" in r["answer"]
+
+
+def test_cli_list_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from longdoc import rm3
+
+    code = rm3.main(
+        [
+            "--store",
+            str(tmp_path / "s"),
+            "list",
+            str(make_zip(tmp_path / "j.zip")),
+            "anticipatory bail",
+        ]
+    )
+    out = capsys.readouterr().out
+    assert code == 0 and "in 3 file(s)" in out and "2025/c_v_state.txt" in out

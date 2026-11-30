@@ -220,9 +220,10 @@ class Slice:
     text: str
     page: int | None
     order: int
+    source: str = ""  # the file this slice came from (collections); "" for a single document
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "id": self.id,
             "section": self.section,
             "heading": self.heading,
@@ -230,6 +231,14 @@ class Slice:
             "page": self.page,
             "order": self.order,
         }
+        if self.source:
+            out["source"] = self.source
+        return out
+
+    def where(self) -> str:
+        """Human-readable location: ``file.pdf p. 12`` / ``p. 12``."""
+        page = f"p. {self.page}" if self.page else "no page"
+        return f"{self.source} {page}" if self.source else page
 
 
 def build_slices(
@@ -337,10 +346,17 @@ class DocIndex:
         slices: list[Slice],
         pages: list[tuple[int | None, str]],
         meta: dict[str, Any] | None = None,
+        tokens: list[list[str]] | None = None,
+        page_sources: list[str] | None = None,
     ) -> None:
         self.doc_id, self.name, self.slices, self.pages = doc_id, name, slices, pages
         self.meta = meta or {}
-        self.tokens = [tokenize(f"{s.heading} {s.text}") for s in slices]
+        self.page_sources = page_sources or [""] * len(pages)
+        self.tokens = (
+            tokens
+            if tokens is not None and len(tokens) == len(slices)
+            else [tokenize(f"{s.heading} {s.text}") for s in slices]
+        )
         self.sets = [set(t) for t in self.tokens]
         self.lower = [f"{s.heading} {s.text}".lower() for s in slices]
         self.bm25 = _BM25(self.tokens)
@@ -367,16 +383,51 @@ class DocIndex:
 
     @classmethod
     def build(cls, doc_id: str, name: str, document: Document) -> DocIndex:
+        return cls.build_collection(doc_id, name, [("", document)])
+
+    @classmethod
+    def build_collection(
+        cls,
+        doc_id: str,
+        name: str,
+        documents: Sequence[tuple[str, Document]],
+        skipped: Sequence[dict[str, str]] = (),
+    ) -> DocIndex:
+        """One index over several files; each slice remembers its file (``source``)."""
         t0 = time.perf_counter()
-        slices = build_slices(document)
-        pages = [(p.number, p.text) for p in document.pages]
-        index = cls(doc_id, name, slices, pages)
+        slices: list[Slice] = []
+        pages: list[tuple[int | None, str]] = []
+        page_sources: list[str] = []
+        empty_pages = 0
+        for k, (source, document) in enumerate(documents):
+            for sl in build_slices(document):
+                section = f"f{k:04d}{sl.section}" if len(documents) > 1 else sl.section
+                slices.append(
+                    Slice(
+                        f"s{len(slices):06d}" if len(documents) > 1 else sl.id,
+                        section,
+                        sl.heading,
+                        sl.text,
+                        sl.page,
+                        len(slices),
+                        source,
+                    )
+                )
+            for p in document.pages:
+                pages.append((p.number, p.text))
+                page_sources.append(source)
+                empty_pages += len(p.text.strip()) < 5
+        index = cls(doc_id, name, slices, pages, page_sources=page_sources)
         index.meta = {
             "name": name,
+            "files": len(documents),
             "pages": len(pages),
             "slices": len(slices),
             "sections": len(index.by_section),
             "words": sum(_words(s.text) for s in slices),
+            # pages with (almost) no text are usually scanned images: they need OCR first
+            "pages_without_text": empty_pages,
+            "skipped_files": list(skipped),
             "ingest_ms": round((time.perf_counter() - t0) * 1000, 1),
             "ingested_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
@@ -389,21 +440,34 @@ class DocIndex:
             pages=tuple(Page(text=t, number=n) for n, t in self.pages), source=self.name
         )
 
+    def sources(self) -> list[str]:
+        """The files in this index, in order (``[""]`` for a single document)."""
+        return list(dict.fromkeys(s.source for s in self.slices)) or [""]
+
     def to_json(self) -> dict[str, Any]:
         return {
-            "version": 1,
+            "version": 2,
             "doc_id": self.doc_id,
             "name": self.name,
             "meta": self.meta,
-            "pages": [[n, t] for n, t in self.pages],
+            "pages": [
+                [n, t, src] if src else [n, t]
+                for (n, t), src in zip(self.pages, self.page_sources, strict=True)
+            ],
             "slices": [s.to_dict() for s in self.slices],
+            # cached tokens: loading a 5,000-page index skips re-tokenising (about 40% faster)
+            "tokens": [" ".join(t) for t in self.tokens],
         }
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> DocIndex:
         slices = [Slice(**s) for s in data["slices"]]
         pages = [(p[0], p[1]) for p in data["pages"]]
-        return cls(data["doc_id"], data["name"], slices, pages, data.get("meta"))
+        page_sources = [p[2] if len(p) > 2 else "" for p in data["pages"]]
+        tokens = [t.split() for t in data["tokens"]] if "tokens" in data else None
+        return cls(
+            data["doc_id"], data["name"], slices, pages, data.get("meta"), tokens, page_sources
+        )
 
     def idf(self, term: str) -> float:
         """Idf of ``term`` (0.0 for a term the document never uses)."""
@@ -803,6 +867,8 @@ def orchestrate(
         text, ratio = (
             _compress(index, task, c.idx) if opts.compress else (index.slices[c.idx].text, 1.0)
         )
+        if opts.compress and c.via == "retrieval" and items and not _bears_on(task, text):
+            continue  # matched only through its section heading: no sentence bears on the task
         items.append(Evidence(new_eid(), c.idx, text, c.R, c.via, kept_ratio=ratio))
     # 5. Positioning: strongest evidence into the slots the model uses best.
     n = len(items)
@@ -851,6 +917,14 @@ def orchestrate(
         references_added=len(deps),
     )
     return final, meta
+
+
+def _bears_on(task: Task, text: str) -> bool:
+    """True if ``text`` itself (not its heading) shares a key term or an entity with the task."""
+    low = text.lower()
+    if any(e in low for e in task.entity_keys()) or any(a in low for a in task.aliases):
+        return True
+    return bool(set(tokenize(text)) & set(task.key_terms or task.terms))
 
 
 def _has(task: Task, item: str, lowered: str, token_set: set[str]) -> bool:
@@ -1019,8 +1093,7 @@ class LLMReasoner:
         lines = []
         for it in items:
             s = index.slices[it.idx]
-            where = f"page {s.page}" if s.page else "no page"
-            lines.append(f"[{it.eid}] ({where}; {s.heading[:60] or 'untitled'}) {it.text}")
+            lines.append(f"[{it.eid}] ({s.where()}; {s.heading[:60] or 'untitled'}) {it.text}")
         mem = ""
         if memory:
             facts = "\n".join(f"- {f['question']} -> {f['answer'][:200]}" for f in memory[-3:])
@@ -1307,6 +1380,7 @@ class Engine:
                 {
                     "eid": eid,
                     "slice_id": s.id,
+                    "source": s.source,
                     "page": s.page,
                     "heading": s.heading,
                     "quote": it.text[:300],
@@ -1512,6 +1586,7 @@ class Engine:
                 {
                     "eid": it.eid,
                     "slice_id": idx.slices[it.idx].id,
+                    "source": idx.slices[it.idx].source,
                     "page": idx.slices[it.idx].page,
                     "heading": idx.slices[it.idx].heading,
                     "score": it.R,
@@ -1529,6 +1604,84 @@ class Engine:
             },
         }
         return sub, finding, items
+
+
+# -- exhaustive list mode -------------------------------------------------------------------------
+
+
+def list_matches(
+    index: DocIndex, query: str, *, require_all: bool = True, max_groups: int = 1000
+) -> dict[str, Any]:
+    """Every place the query occurs, grouped by file (collections) or by section.
+
+    Unlike ``ask`` (which reads the few best passages), this scans every slice, so "which
+    judgments mention X" gets a complete list. Words in "double quotes" must occur as a phrase;
+    other words must all occur in the slice (``require_all=False``: any of them).
+    """
+    t0 = time.perf_counter()
+    phrases = [_norm(ph) for ph in re.findall(r'"([^"]+)"', query) if ph.strip()]
+    rest = re.sub(r'"[^"]*"', " ", query)
+    terms = [t for t in dict.fromkeys(tokenize(rest)) if t not in _GENERIC and t not in _EVERYDAY]
+    if not terms and not phrases:
+        return {
+            "query": query,
+            "terms": [],
+            "phrases": [],
+            "groups": [],
+            "matches": 0,
+            "files_matched": 0,
+            "elapsed_ms": 0.0,
+        }
+    groups: dict[str, list[tuple[int, int]]] = defaultdict(list)
+    for i, sl in enumerate(index.slices):
+        if phrases and not all(ph in _norm(index.lower[i]) for ph in phrases):
+            continue
+        hits = sum(t in index.sets[i] for t in terms)
+        if terms and (hits < len(terms) if require_all else hits == 0):
+            continue
+        groups[sl.source or sl.heading or "(untitled section)"].append((hits, i))
+    wanted = set(terms)
+
+    def snippet(i: int) -> str:
+        sentences = split_sentences(index.slices[i].text) or [index.slices[i].text]
+        best = max(
+            sentences,
+            key=lambda x: len(wanted & set(tokenize(x))) + sum(ph in _norm(x) for ph in phrases),
+        )
+        return best[:300]
+
+    ordered = sorted(groups.items(), key=lambda kv: (-len(kv[1]), _natural(kv[0])))[:max_groups]
+    out = []
+    for key, found in ordered:
+        found.sort(key=lambda h: (-h[0], h[1]))
+        out.append(
+            {
+                "group": key,
+                "matches": len(found),
+                "pages": sorted(
+                    {pg for _h, i in found if (pg := index.slices[i].page) is not None}
+                ),
+                "snippets": [
+                    {
+                        "slice_id": index.slices[i].id,
+                        "page": index.slices[i].page,
+                        "text": snippet(i),
+                    }
+                    for _h, i in found[:2]
+                ],
+            }
+        )
+    return {
+        "query": query,
+        "terms": terms,
+        "phrases": phrases,
+        "require_all": require_all,
+        "grouped_by": "file" if len(index.sources()) > 1 else "section",
+        "groups": out,
+        "matches": sum(g["matches"] for g in out),
+        "files_matched": len(out),
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
+    }
 
 
 # -- LLM factory -------------------------------------------------------------------------------------
@@ -1586,6 +1739,49 @@ def make_llm(
 # -- storage -----------------------------------------------------------------------------------------
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_DOC_SUFFIXES = (".pdf", ".txt", ".md", ".markdown", ".rst")
+
+
+def _natural(name: str) -> list[object]:
+    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", name)]
+
+
+def read_sources(path: str | os.PathLike[str]) -> tuple[str, list[tuple[str, bytes]]]:
+    """Files to ingest from a file, a folder (recursive), a .zip, or a folder inside a .zip.
+
+    Returns ``(label, [(name, bytes), ...])`` in natural name order.
+    """
+    import zipfile
+
+    p = Path(path)
+    if p.is_file() and p.suffix.lower() != ".zip":
+        return p.name, [(p.name, p.read_bytes())]
+    if p.is_dir():
+        files = sorted(
+            (f for f in p.rglob("*") if f.is_file() and f.suffix.lower() in _DOC_SUFFIXES),
+            key=lambda f: _natural(str(f.relative_to(p))),
+        )
+        return p.name, [(str(f.relative_to(p)).replace(os.sep, "/"), f.read_bytes()) for f in files]
+    parts = p.parts
+    for i in range(len(parts), 0, -1):  # archive.zip[/inner/folder]
+        archive = Path(*parts[:i])
+        if archive.suffix.lower() == ".zip" and archive.is_file():
+            inner = "/".join(parts[i:]).strip("/")
+            prefix = f"{inner}/" if inner else ""
+            with zipfile.ZipFile(archive) as z:
+                names = sorted(
+                    (
+                        n
+                        for n in z.namelist()
+                        if n.startswith(prefix)
+                        and not n.endswith("/")
+                        and n.lower().endswith(_DOC_SUFFIXES)
+                    ),
+                    key=_natural,
+                )
+                label = "_".join([archive.stem, *inner.split("/")]) if inner else archive.stem
+                return label, [(n[len(prefix) :], z.read(n)) for n in names]
+    raise FileNotFoundError(f"Not a file, folder or .zip: {path}")
 
 
 class Store:
@@ -1598,21 +1794,62 @@ class Store:
         self._lock = threading.Lock()
 
     def ingest_bytes(self, data: bytes, name: str) -> DocIndex:
-        doc_id = hashlib.sha256(data).hexdigest()[:12]
+        """Ingest one uploaded file; a .zip upload becomes a collection of its documents."""
+        if name.lower().endswith(".zip"):
+            import io
+            import zipfile
+
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                files = sorted(
+                    (
+                        (n, z.read(n))
+                        for n in z.namelist()
+                        if not n.endswith("/") and n.lower().endswith(_DOC_SUFFIXES)
+                    ),
+                    key=lambda f: _natural(f[0]),
+                )
+            return self.ingest_files(Path(name).stem, files)
+        return self.ingest_files(Path(name).name, [(Path(name).name, data)])
+
+    def ingest_file(self, path: str | os.PathLike[str]) -> DocIndex:
+        """Ingest a file, a folder, a .zip, or a folder inside a .zip."""
+        label, files = read_sources(path)
+        return self.ingest_files(label, files)
+
+    def ingest_files(self, label: str, files: Sequence[tuple[str, bytes]]) -> DocIndex:
+        if not files:
+            raise ValueError(f"No PDF/TXT/MD files found in {label}")
+        h = hashlib.sha256()
+        for name, data in files:
+            h.update(name.encode() + b"\0" + hashlib.sha256(data).digest())
+        doc_id = (
+            h.hexdigest()[:12] if len(files) > 1 else hashlib.sha256(files[0][1]).hexdigest()[:12]
+        )
         if (cached := self.get(doc_id)) is not None:
             return cached
-        document = load_bytes(data, filename=name)
-        index = DocIndex.build(doc_id, Path(name).name, document)
-        path = self.root / "docs" / f"{doc_id}.json"
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(json.dumps(index.to_json()), "utf-8")
-        os.replace(tmp, path)
+        documents: list[tuple[str, Document]] = []
+        skipped: list[dict[str, str]] = []
+        for name, data in files:
+            try:
+                documents.append((name if len(files) > 1 else "", load_bytes(data, filename=name)))
+            except LongDocError as exc:  # unreadable, encrypted or scanned without text
+                skipped.append({"file": name, "reason": str(exc)[:200]})
+        if not documents:
+            raise ValueError(
+                f"None of the {len(files)} file(s) had extractable text: {skipped[:3]}"
+            )
+        index = DocIndex.build_collection(doc_id, label, documents, skipped)
+        self._write(self.root / "docs" / f"{doc_id}.json", index.to_json())
+        self._write(self.root / "docs" / f"{doc_id}.meta", {"doc_id": doc_id, **index.meta})
         with self._lock:
             self._cache[doc_id] = index
         return index
 
-    def ingest_file(self, path: str | os.PathLike[str]) -> DocIndex:
-        return self.ingest_bytes(Path(path).read_bytes(), str(path))
+    @staticmethod
+    def _write(path: Path, data: Any) -> None:
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(data), "utf-8")
+        os.replace(tmp, path)
 
     def get(self, doc_id: str) -> DocIndex | None:
         if not _SAFE_ID.match(doc_id):
@@ -1629,11 +1866,16 @@ class Store:
         return index
 
     def list(self) -> list[dict[str, Any]]:
+        """Every ingested document's summary (reads the small .meta files, not the indexes)."""
         out = []
         for p in sorted((self.root / "docs").glob("*.json")):
+            meta = p.with_suffix(".meta")
             with contextlib.suppress(OSError, ValueError, KeyError):
-                data = json.loads(p.read_text("utf-8"))
-                out.append({"doc_id": data["doc_id"], **data.get("meta", {})})
+                if meta.exists():
+                    out.append(json.loads(meta.read_text("utf-8")))
+                else:  # stores written before .meta files existed
+                    data = json.loads(p.read_text("utf-8"))
+                    out.append({"doc_id": data["doc_id"], **data.get("meta", {})})
         return out
 
     def memory(self, namespace: str, doc_id: str, session: str) -> SessionMemory:
@@ -2472,9 +2714,9 @@ table{border-collapse:collapse;width:100%;font-size:.85rem}th,td{text-align:left
 </style></head><body><main>
 <h1>RM3-RAG++ document Q&amp;A</h1><p class="m">Upload a PDF, ask questions, see evidence, coverage, verification and latency.</p>
 <div class="row"><input id="tok" type="password" placeholder="Access token (if the server needs one)" class="grow"></div>
-<h2>1. Document</h2><div class="row"><input id="file" type="file" accept=".pdf,.txt,.md"><button id="up">Upload and ingest</button><span id="upm" class="mut"></span></div>
+<h2>1. Document</h2><div class="row"><input id="file" type="file" accept=".pdf,.txt,.md,.zip"><button id="up">Upload and ingest</button><span id="upm" class="mut"></span></div>
 <div class="row"><select id="doc" class="grow"></select><button id="ref">Refresh</button></div>
-<h2>2. Ask</h2><div class="row"><input id="q" class="grow" placeholder="e.g. What is the notice period and the liability cap?"><button id="ask">Ask</button></div>
+<h2>2. Ask</h2><div class="row"><input id="q" class="grow" placeholder="e.g. What is the notice period and the liability cap?"><button id="ask">Ask</button><button id="lst" title="Scan every passage and group by file" style="background:#5f6368">List all matches</button></div>
 <div class="row"><label><input type="checkbox" id="cmp"> compare with traditional RAG</label><label><input type="checkbox" id="pp"> positional passes always</label><button id="newsess" style="background:none;color:var(--ac)">new session</button><span id="sess" class="mut"></span></div>
 <div id="out"></div>
 <h2>3. Benchmark this document</h2><p class="m">Plants known facts at measured depths with confusable distractors and compares systems.</p>
@@ -2508,6 +2750,11 @@ d.appendChild(table(['id','pos','page','score','via','evidence'],s.evidence.map(
 if(r.baseline){const b=el('div',null,'card');b.appendChild(el('b','Traditional RAG (for comparison)'));b.appendChild(el('p',`${r.baseline.latency_ms} ms - ${r.baseline.context_tokens} context tokens`,'mut'));b.appendChild(el('pre',r.baseline.answer));out.appendChild(b)}}
 catch(e){out.replaceChildren(el('p','error: '+e.message,'bad'))}finally{$('ask').disabled=false}};
 $('q').addEventListener('keydown',e=>{if(e.key==='Enter')$('ask').click()});
+$('lst').onclick=async()=>{const out=$('out');out.replaceChildren(el('p','scanning every passage...','mut'));
+try{const r=await api('/api/list',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({doc_id:$('doc').value,query:$('q').value})});
+out.replaceChildren(el('p',`${r.matches} matching passage(s) in ${r.files_matched} ${r.grouped_by}(s) - complete scan in ${r.elapsed_ms} ms. Use "quotes" for exact phrases.`,'mut'));
+out.appendChild(table([r.grouped_by,'matches','pages','example'],r.groups.map(g=>[g.group,g.matches,g.pages.slice(0,15).join(', '),g.snippets.length?('p.'+g.snippets[0].page+': '+g.snippets[0].text):''])))}
+catch(e){out.replaceChildren(el('p','error: '+e.message,'bad'))}};
 $('bench').onclick=async()=>{$('bench').disabled=true;$('bm').textContent='starting...';
 try{const j=await api('/api/bench',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({doc_id:$('doc').value,seeds:+$('seeds').value})});
 for(;;){await new Promise(r=>setTimeout(r,2000));const s=await api('/api/bench/'+j.job_id);$('bm').textContent=s.status+' '+(s.progress||'');if(s.status!=='running'){if(s.report)showBench(s.report);break}}}
@@ -2638,6 +2885,16 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._ask(data, ns)
             if url.path == "/api/bench":
                 return self._bench(data)
+            if url.path == "/api/list":
+                listed = self.server.store.get(str(data.get("doc_id", "")))
+                if listed is None:
+                    return self._err(404, "not_found", "Unknown doc_id.")
+                return self._json(
+                    200,
+                    list_matches(
+                        listed, str(data.get("query", ""))[:500], require_all=not data.get("any")
+                    ),
+                )
             return self._err(404, "not_found", "No such route.")
         except json.JSONDecodeError:
             return self._err(400, "bad_request", "Invalid JSON.")
@@ -2736,7 +2993,8 @@ def _print_result(r: dict[str, Any], verbose: bool) -> None:
         print(f"   (interpreted as: {r['rewritten']})")
     print(f"A [{r['status']}]: {r['answer']}")
     for c in r["citations"]:
-        print(f"   [{c['eid']}] page {c['page']} - {c['heading'] or '(untitled)'}")
+        src = f"{c['source']} " if c.get("source") else ""
+        print(f"   [{c['eid']}] {src}page {c['page']} - {c['heading'] or '(untitled)'}")
     v = r["verification"]
     print(
         f"   verified {v['supported']}/{v['claims']} claims; models {', '.join(r['models'])}; "
@@ -2766,15 +3024,26 @@ def _load_index(store: Store, source: str) -> DocIndex:
     index = store.get(source)
     if index is not None:
         return index
-    if not Path(source).is_file():
-        raise SystemExit(f"Not a file or ingested doc_id: {source}")
     t0 = time.perf_counter()
-    index = store.ingest_file(source)
+    try:
+        index = store.ingest_file(source)
+    except (FileNotFoundError, ValueError) as exc:
+        raise SystemExit(f"Not an ingested doc_id, file, folder or .zip: {source} ({exc})") from exc
+    m = index.meta
+    files = f"{m.get('files', 1)} file(s), " if m.get("files", 1) > 1 else ""
     print(
-        f"ingested {index.name}: {index.meta['pages']} pages, {index.meta['slices']} slices "
+        f"ingested {index.name}: {files}{m['pages']} pages, {m['slices']} slices "
         f"({(time.perf_counter() - t0) * 1000:.0f} ms) -> doc_id {index.doc_id}",
         file=sys.stderr,
     )
+    if m.get("pages_without_text"):
+        print(
+            f"note: {m['pages_without_text']} page(s) have no text layer (scanned images?); "
+            "run OCR on those PDFs first, e.g. `ocrmypdf in.pdf out.pdf`.",
+            file=sys.stderr,
+        )
+    for skip in m.get("skipped_files", []):
+        print(f"note: skipped {skip['file']}: {skip['reason']}", file=sys.stderr)
     return index
 
 
@@ -2814,6 +3083,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("-v", "--verbose", action="store_true")
     p.add_argument("--server", help="Ask a running rm3rag server instead (URL)")
     p.add_argument("--token", default=os.environ.get("RM3_TOKEN"))
+    p = sub.add_parser(
+        "list", help="Every place a term occurs, grouped by file (complete, not top-k)"
+    )
+    p.add_argument("source", help="doc_id, file, folder, .zip, or folder inside a .zip")
+    p.add_argument("query", help='Words that must all occur; "quoted phrase" for exact phrases')
+    p.add_argument("--any", action="store_true", help="Match slices with any of the words")
+    p.add_argument("--limit", type=int, default=50, help="Groups to print (all go to --json)")
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("chat", help="Interactive questions with session memory")
     p.add_argument("source")
     p = sub.add_parser("serve", help="Web page + HTTP API")
@@ -2866,6 +3143,27 @@ def _run(args: argparse.Namespace) -> int:
                 print(json.dumps(r, ensure_ascii=False))
             else:
                 _print_result(r, args.verbose)
+        return 0
+    if args.cmd == "list":
+        index = _load_index(store, args.source)
+        res = list_matches(index, args.query, require_all=not args.any)
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False))
+            return 0
+        print(
+            f"\n{res['matches']} matching passage(s) in {res['files_matched']} "
+            f"{'file' if res.get('grouped_by') == 'file' else 'section'}(s) for {args.query!r} "
+            f"({res['elapsed_ms']} ms, every slice scanned)"
+        )
+        for g in res["groups"][: args.limit]:
+            pages = ", ".join(str(x) for x in g["pages"][:12]) + (
+                " ..." if len(g["pages"]) > 12 else ""
+            )
+            print(f"\n  {g['group']}  -  {g['matches']} match(es), pages {pages or '-'}")
+            for sn in g["snippets"]:
+                print(f"     p.{sn['page']}: {sn['text'][:220]}")
+        if len(res["groups"]) > args.limit:
+            print(f"\n  ... {len(res['groups']) - args.limit} more (use --limit or --json)")
         return 0
     if args.cmd == "chat":
         index = _load_index(store, args.source)
