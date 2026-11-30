@@ -1545,10 +1545,10 @@ def make_llm(
 
         url = base_url or os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434") + "/v1"
         name = model or os.environ.get("RM3_OLLAMA_MODEL", "phi3.5")
-        client = OpenAIClient(
+        ollama = OpenAIClient(
             api_key="ollama", base_url=url, token_param="max_tokens", temperature=0.0
         )
-        return LLMReasoner(client, name, name=f"ollama:{name}")
+        return LLMReasoner(ollama, name, name=f"ollama:{name}")
     if kind in ("openai", "anthropic"):
         from longdoc.providers import make_client
 
