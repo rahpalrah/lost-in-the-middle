@@ -1663,8 +1663,10 @@ def describe_error(exc: BaseException) -> str:
 
     text = str(exc)
     detail = getattr(exc, "provider_message", None)
-    if detail:
+    if detail and str(detail) not in text:
         text += f" Server said: {detail}"
+    if getattr(exc, "status", None) == 404 and "not found" in text.lower():
+        text += " Check the exact name with `ollama list` (and `ollama pull <name>` if missing)."
     if isinstance(exc, ProviderConnectionError):
         text += " Is the model server running (for Ollama: the tray app or `ollama serve`)?"
     elif isinstance(exc, ProviderError) and getattr(exc, "status", None) == 503:
