@@ -2087,7 +2087,10 @@ def list_matches(
         sentences = split_sentences(index.slices[i].text) or [index.slices[i].text]
         best = max(
             sentences,
-            key=lambda x: len(wanted & set(tokenize(x))) + sum(ph in _norm(x) for ph in phrases),
+            key=lambda x: (
+                len(wanted & set(tokenize(x))) + sum(ph in _norm(x) for ph in phrases),
+                len(x),  # on a tie prefer the fuller sentence over a bare title line
+            ),
         )
         return best[:300]
 
@@ -3203,7 +3206,7 @@ async function api(path,opt={}){const r=await fetch(path,Object.assign(opt,{head
 async function docs(){try{const d=await api('/api/docs');const s=$('doc');s.replaceChildren();d.forEach(x=>{const o=el('option',`${x.name} - ${x.pages} pages, ${x.slices} slices`);o.value=x.doc_id;s.appendChild(o)})}catch(e){$('upm').textContent=e.message}}
 $('ref').onclick=docs;$('newsess').onclick=()=>{sess=Math.random().toString(36).slice(2,12);S.setItem('rm3s',sess);$('sess').textContent='session '+sess};
 $('up').onclick=async()=>{const f=$('file').files[0];if(!f)return;$('upm').textContent='ingesting...';
-try{const d=await api('/api/ingest?name='+encodeURIComponent(f.name),{method:'POST',body:f});$('upm').textContent=`ingested ${d.name}: ${d.slices} slices in ${d.ingest_ms} ms`;await docs();$('doc').value=d.doc_id}catch(e){$('upm').textContent='error: '+e.message}};
+try{const d=await api('/api/ingest?name='+encodeURIComponent(f.name),{method:'POST',body:f});$('upm').textContent=`ingested ${d.name}: ${d.files>1?d.files+' files, ':''}${d.slices} slices in ${d.ingest_ms} ms`+(d.pages_without_text?` - ${d.pages_without_text} page(s) without text (scanned? run OCR first)`:'')+(d.skipped_files&&d.skipped_files.length?` - skipped ${d.skipped_files.length} unreadable file(s)`:'');await docs();$('doc').value=d.doc_id}catch(e){$('upm').textContent='error: '+e.message}};
 function badge(s){return el('span',s,'b '+({answered:'ok',not_found:'warn',partial:'warn',conflict:'bad'}[s]||'mut'))}
 $('ask').onclick=async()=>{const out=$('out');out.replaceChildren(el('p','thinking...','mut'));$('ask').disabled=true;
 try{const r=await api('/api/ask',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({doc_id:$('doc').value,question:$('q').value,session_id:sess,compare_baseline:$('cmp').checked,passes:$('pp').checked?'always':'auto'})});
@@ -3223,7 +3226,7 @@ $('q').addEventListener('keydown',e=>{if(e.key==='Enter')$('ask').click()});
 $('lst').onclick=async()=>{const out=$('out');out.replaceChildren(el('p','scanning every passage...','mut'));
 try{const r=await api('/api/list',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({doc_id:$('doc').value,query:$('q').value})});
 out.replaceChildren(el('p',`${r.matches} matching passage(s) in ${r.files_matched} ${r.grouped_by}(s) - complete scan in ${r.elapsed_ms} ms. Use "quotes" for exact phrases.`,'mut'));
-out.appendChild(table([r.grouped_by,'matches','pages','example'],r.groups.map(g=>[g.group,g.matches,g.pages.slice(0,15).join(', '),g.snippets.length?('p.'+g.snippets[0].page+': '+g.snippets[0].text):''])))}
+out.appendChild(table([r.grouped_by,'matches','pages','example'],r.groups.map(g=>[g.group,g.matches,g.pages.slice(0,15).join(', '),g.snippets.length?((g.snippets[0].page?'p.'+g.snippets[0].page+': ':'')+g.snippets[0].text):''])))}
 catch(e){out.replaceChildren(el('p','error: '+e.message,'bad'))}};
 $('bench').onclick=async()=>{$('bench').disabled=true;$('bm').textContent='starting...';
 try{const j=await api('/api/bench',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({doc_id:$('doc').value,seeds:+$('seeds').value})});
