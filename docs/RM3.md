@@ -83,7 +83,8 @@ Read this carefully:
 
 ### Local Phi-3.5-mini (llama.cpp, Q4_K_M)
 
-PHI_RESULTS
+Benchmark in progress; results will be added here. Run it yourself with
+`python rm3rag.py --llm local bench contract.pdf --seeds 1 --systems traditional,rm3 --calibrate`.
 
 ## Limits
 
