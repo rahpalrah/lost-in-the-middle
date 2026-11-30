@@ -418,3 +418,59 @@ def test_benchmark_runs_and_rm3_beats_baseline_on_hard_cases() -> None:
 def test_build_slices_handles_long_runs() -> None:
     slices = build_slices(Document.from_text("word " * 1000))
     assert all(len(s.text.split()) <= 140 for s in slices)
+
+
+def test_ollama_reasoner_speaks_the_openai_compatible_api() -> None:
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    seen: list[dict[str, Any]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_: Any) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            seen.append(
+                {
+                    "path": self.path,
+                    **json.loads(self.rfile.read(int(self.headers["Content-Length"]))),
+                }
+            )
+            data = json.dumps(
+                {
+                    "choices": [
+                        {
+                            "index": 0,
+                            "finish_reason": "stop",
+                            "message": {
+                                "role": "assistant",
+                                "content": "The cap is 12 million dollars [E1].",
+                            },
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 50, "completion_tokens": 9},
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    srv = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        from longdoc.rm3 import make_llm
+
+        llm = make_llm(
+            "ollama", model="qwen2.5:7b", base_url=f"http://127.0.0.1:{srv.server_address[1]}/v1"
+        )
+        assert llm is not None
+        idx = DocIndex.build("o", "o", Document.from_text(PAGES[2]))
+        r = Engine(idx, llm=llm).ask("What is the liability cap for Service Osprey-208?")
+    finally:
+        srv.shutdown()
+    assert seen[0]["path"] == "/v1/chat/completions" and seen[0]["model"] == "qwen2.5:7b"
+    assert seen[0]["max_tokens"] == 160 and seen[0]["temperature"] == 0.0
+    assert "12 million" in r["answer"] and r["models"] == ["ollama:qwen2.5:7b"]
