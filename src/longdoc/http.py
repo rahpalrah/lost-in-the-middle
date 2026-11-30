@@ -251,6 +251,20 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 _OPENER = urllib.request.build_opener(_NoRedirect)
+# Requests to this machine never go through a proxy: a system or environment proxy cannot reach
+# a server on localhost (it would answer 502/503), e.g. Ollama on 127.0.0.1:11434.
+_DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+
+
+def is_loopback(url: str) -> bool:
+    """True for http(s) URLs that point at this machine."""
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    return host in ("localhost", "::1") or host.startswith("127.")
+
+
+def opener_for(url: str) -> urllib.request.OpenerDirector:
+    """The opener to use for ``url``: direct for loopback, proxy-aware otherwise."""
+    return _DIRECT_OPENER if is_loopback(url) else _OPENER
 
 
 def check_url(url: str, *, allow_insecure: bool = False) -> None:
@@ -298,7 +312,7 @@ def post_json(
         error: ProviderError
         try:
             req = urllib.request.Request(url, data=payload, headers=request_headers, method="POST")
-            with _OPENER.open(req, timeout=timeout) as resp:
+            with opener_for(url).open(req, timeout=timeout) as resp:
                 raw = resp.read(MAX_RESPONSE_BYTES + 1)
                 if len(raw) > MAX_RESPONSE_BYTES:
                     raise ProviderBadRequestError("The provider response was too large.")

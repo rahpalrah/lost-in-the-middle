@@ -230,3 +230,40 @@ def test_secret_hides_its_value() -> None:
     assert not Secret("")
     with pytest.raises(TypeError):
         pickle.dumps(secret)
+
+
+def test_local_servers_are_never_reached_through_a_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A system/env proxy cannot reach 127.0.0.1 (it answers 503); local calls must go direct."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from longdoc.http import is_loopback, opener_for, post_json
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_: object) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers["Content-Length"]))
+            data = b'{"ok": true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    srv = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    for var in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(var, raising=False)
+    for var in ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.setenv(var, "http://127.0.0.1:9")  # a proxy that refuses every connection
+    try:
+        url = f"http://127.0.0.1:{srv.server_address[1]}/v1/chat/completions"
+        response = post_json(url, {}, {"x": 1}, max_retries=0, allow_insecure=True)
+        assert response.status == 200 and response.body == {"ok": True}
+    finally:
+        srv.shutdown()
+    assert is_loopback("http://localhost:11434/v1") and is_loopback("http://127.0.0.1:8080")
+    assert not is_loopback("https://api.openai.com/v1")
+    assert opener_for("https://api.openai.com") is not opener_for("http://127.0.0.1:1")

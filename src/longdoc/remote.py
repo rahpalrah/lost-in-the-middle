@@ -32,7 +32,7 @@ from typing import Any
 
 from ._version import __version__
 from .exceptions import ConfigurationError, LongDocError
-from .http import _OPENER, Secret, check_url
+from .http import Secret, check_url, opener_for
 
 
 class RemoteError(LongDocError):
@@ -212,7 +212,7 @@ class RemoteClient:
                 self.base_url + path, data=data, headers=headers, method=method
             )
             try:
-                with _OPENER.open(req, timeout=self.timeout) as resp:
+                with opener_for(req.full_url).open(req, timeout=self.timeout) as resp:
                     raw = resp.read()
                     return json.loads(raw) if raw else None
             except urllib.error.HTTPError as exc:
