@@ -559,3 +559,37 @@ def test_string_error_bodies_keep_their_message() -> None:
 
     e = classify_error(503, {"error": "server busy, please try again"}, {})
     assert e.provider_message == "server busy, please try again"
+
+
+def test_question_verbs_are_not_mandatory_evidence(index: DocIndex) -> None:
+    task = make_task("Which clauses discuss the liability cap?", index)
+    assert "discuss" not in task.mandatory and not any(
+        m.startswith("discus") for m in task.mandatory
+    )
+
+
+def test_cli_shows_which_claims_failed_verification(
+    index: DocIndex,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from longdoc import rm3
+
+    doc = tmp_path / "c.txt"
+    doc.write_text(PAGES[2])
+    monkeypatch.setattr(
+        rm3, "make_llm", lambda *a, **k: LLMReasoner(FakeLLM("The cap is 99 million [E1]."), "q")
+    )
+    rm3.main(
+        [
+            "--store",
+            str(tmp_path / "s"),
+            "--llm",
+            "ollama",
+            "ask",
+            str(doc),
+            "What is the liability cap for Service Osprey-208?",
+        ]
+    )
+    assert "! not supported by the cited evidence: The cap is 99 million" in capsys.readouterr().out

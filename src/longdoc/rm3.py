@@ -149,7 +149,8 @@ _GENERIC = frozenset(
         "what which who whom whose when where why how much many long often soon tell explain "
         "describe give list detail details information document say says state mention provide "
         "find show need know please does do did is are was were can could should would will "
-        "regarding about"
+        "regarding about discuss discusses discussed discussing mention mentions mentioned talk "
+        "talks cover covers covered deal deals dealt relate relates related"
     )
 )
 
@@ -2741,6 +2742,10 @@ def _print_result(r: dict[str, Any], verbose: bool) -> None:
         f"   verified {v['supported']}/{v['claims']} claims; models {', '.join(r['models'])}; "
         f"{r['context_tokens']} context tokens; {r['timings_ms']['total']} ms"
     )
+    for claim in v.get("unsupported", []):
+        print(f"   ! not supported by the cited evidence: {claim}")
+    for claim in v.get("under_cited", []):
+        print(f"   ~ in the context but not in the evidence it cites: {claim}")
     if verbose:
         for s in r["subtasks"]:
             print(
