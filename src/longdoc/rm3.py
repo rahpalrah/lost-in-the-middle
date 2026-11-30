@@ -121,6 +121,10 @@ _HEAD_LABEL = re.compile(
     r"(?=[.):\s]|$)",
     re.I,
 )
+_DEFINES = re.compile(
+    r'[“"]([A-Z][\w\-&/ ]{1,60}?)[”"]\s*(?:\)\s*)?(?:means|shall mean|refers to|has the meaning)'
+    r'|\((?:the|each|a|an|hereinafter|hereinafter referred to as)?\s*[“"]([A-Z][\w\-&/ ]{1,60}?)[”"]\)'
+)
 _PRONOUN = re.compile(r"\b(it|its|they|their|them|this|that|these|those|he|she|his|her)\b", re.I)
 _WANTS_NUMBER = re.compile(
     r"\b(how\s+(many|much|long|often|soon|quickly|far)|when|within|deadline|date|period|cap|limit|"
@@ -373,6 +377,13 @@ class DocIndex:
                     if kind:
                         self.labels[f"{kind} {num}"].append(s.section)
             self.by_section[s.section].append(i)
+        # defined terms ("Initial Term" means ... / (the "Initial Term")) -> the slices defining them
+        self.definitions: dict[str, list[int]] = defaultdict(list)
+        for i, sl in enumerate(slices):
+            for a, b in _DEFINES.findall(sl.text):
+                term = (a or b).strip().lower()
+                if len(term) > 2 and i not in self.definitions[term]:
+                    self.definitions[term].append(i)
         self.refs: list[list[str]] = []
         for s in slices:
             keys = []
@@ -488,6 +499,16 @@ class DocIndex:
 
     def search(self, terms: Sequence[str], k: int) -> list[tuple[int, float]]:
         return self.bm25.search(terms, k)
+
+    def defined_in(self, text: str, source: str = "") -> list[int]:
+        """Slices defining any defined term used in ``text`` (same file first)."""
+        low = text.lower()
+        out: list[int] = []
+        for term, where in self.definitions.items():
+            if re.search(rf"\b{re.escape(term)}\b", low):
+                same = [i for i in where if self.slices[i].source == source] or where
+                out.append(same[0])
+        return out
 
     def referenced(self, i: int) -> list[int]:
         out: list[int] = []
@@ -699,6 +720,19 @@ def bridge(index: DocIndex, task: Task, cands: list[Cand], max_hops: int = 2) ->
 # -- PACO: position-aware context orchestration (M2, M7) -------------------------------------------
 
 
+class EidCounter:
+    """Thread-safe evidence numbering (E1, E2, ...) shared by parallel subtasks."""
+
+    def __init__(self) -> None:
+        self._n = 0
+        self._lock = threading.Lock()
+
+    def next(self) -> str:
+        with self._lock:
+            self._n += 1
+            return f"E{self._n}"
+
+
 @dataclass
 class Evidence:
     eid: str
@@ -731,6 +765,9 @@ class Options:
     mu: float = 0.35
     route: str = "llm"  # llm | hybrid  (used only when an LLM is configured)
     semantic_extra: int = 2  # meaning-based passages added beyond the keyword context
+    parallel: int = 4  # subtasks answered at the same time (LLM only)
+    synthesize: bool = False  # one LLM pass that merges subtask findings into one answer
+    knowledge: bool = True  # reuse validated answers from earlier sessions (governed memory)
 
     @classmethod
     def fine_slicing(cls) -> Options:
@@ -804,13 +841,12 @@ def orchestrate(
     cands: list[Cand],
     opts: Options,
     profile: dict[str, Any],
-    counter: list[int],
+    counter: EidCounter,
 ) -> tuple[list[Evidence], dict[str, Any]]:
     """Select, compress and position evidence for one subtask."""
 
     def new_eid() -> str:
-        counter[0] += 1
-        return f"E{counter[0]}"
+        return counter.next()
 
     pool = cands[: opts.candidates]
     chosen: list[Cand] = []
@@ -877,6 +913,18 @@ def orchestrate(
         used += cost(best[1])
     # 3. Knowledge-graph dependency expansion ("see Section 12.3").
     deps: dict[int, int] = {}
+    if opts.graph and chosen:
+        # defined terms used in the question or in the best evidence bring their definitions
+        anchor = chosen[0].idx
+        text = f"{task.text} {index.slices[anchor].text}"
+        for j in index.defined_in(text, index.slices[anchor].source)[:2]:
+            if (
+                j not in deps
+                and all(o.idx != j for o in chosen)
+                and used + _tokens_est(index.slices[j].text) <= opts.budget_tokens * 1.25
+            ):
+                deps[j] = anchor
+                used += _tokens_est(index.slices[j].text)
     if opts.graph:
         for c in list(chosen):
             for j in index.referenced(c.idx):
@@ -1157,8 +1205,27 @@ class LLMReasoner:
             },
         )
 
+    # -- verification, coverage and positional passes (M5, M6) ----------------------------------------
 
-# -- verification, coverage and positional passes (M5, M6) ----------------------------------------
+    def synthesize(self, question: str, findings: list[Finding]) -> Finding:
+        """Merge subtask findings into one answer, keeping their [E#] citations, adding nothing."""
+        parts = "\n".join(f"- {f.text}" for f in findings if not f.not_found)
+        user = (
+            f"<findings>\n{parts}\n</findings>\n<question>{question}</question>{self.suffix}\n"
+            "Combine the findings into one short answer to the question. Keep every [E#] citation "
+            "next to the fact it supports. Do not add any fact that is not in the findings."
+        )
+        msg = self.client.beta.messages.create(
+            model=self.model,
+            max_tokens=self.max_tokens * 2,
+            system=self.SYSTEM,
+            messages=[{"role": "user", "content": user}],
+        )
+        text = "".join(getattr(b, "text", "") for b in getattr(msg, "content", [])).strip()
+        text = re.sub(r"<think>.*?(</think>|$)", "", text, flags=re.S | re.I).strip()
+        known = {e for f in findings for e in f.cited}
+        cited = [e for e in dict.fromkeys(_CITE.findall(text)) if e in known]
+        return Finding(text or NOT_FOUND, cited, not text, self.name)
 
 
 def verify(
@@ -1325,6 +1392,99 @@ class SessionMemory:
         return ok
 
 
+class KnowledgeBase:
+    """Governed long-term memory: validated answers reused across sessions (M7 / item 07).
+
+    Only answers that passed every check are stored (answered, no unsupported claim, full
+    mandatory coverage, positionally stable). Each fact keeps its provenance: the cited slices and
+    a hash of their text, the model and the time. A fact is reused only for a question with the
+    same topical words and entities, and only while every cited slice is unchanged, so editing or
+    re-ingesting a document never serves a stale answer. Facts can be listed and forgotten.
+    """
+
+    def __init__(self, path: Path | None = None, limit: int = 2000) -> None:
+        self.path, self.limit = path, limit
+        self.facts: list[dict[str, Any]] = []
+        self._lock = threading.Lock()
+        if path is not None and path.exists():
+            with contextlib.suppress(OSError, ValueError):
+                self.facts = list(json.loads(path.read_text("utf-8")))
+
+    @staticmethod
+    def key(question: str) -> str:
+        terms = sorted({t for t in tokenize(question) if t not in _GENERIC and t not in _EVERYDAY})
+        ents = sorted(e.lower() for e in entities_in(question))
+        return " ".join(terms) + "|" + " ".join(ents)
+
+    @staticmethod
+    def _hash(text: str) -> str:
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+    def lookup(self, question: str, index: DocIndex) -> dict[str, Any] | None:
+        key = self.key(question)
+        by_id = {sl.id: sl for sl in index.slices}
+        with self._lock:
+            for fact in reversed(self.facts):
+                if fact["key"] != key or fact["doc_id"] != index.doc_id:
+                    continue
+                cited = fact["citations"]
+                if all(
+                    c["slice_id"] in by_id and self._hash(by_id[c["slice_id"]].text) == c["hash"]
+                    for c in cited
+                ):
+                    fact["hits"] = fact.get("hits", 0) + 1
+                    self._save()
+                    return dict(fact)
+        return None
+
+    def add(self, result: dict[str, Any], index: DocIndex, model: str) -> dict[str, Any] | None:
+        validated = (
+            result["status"] == "answered"
+            and not result["verification"]["unsupported"]
+            and result["citations"]
+            and all(s["coverage"] == 1.0 and s.get("stable", True) for s in result["subtasks"])
+        )
+        if not validated:
+            return None
+        by_id = {sl.id: sl for sl in index.slices}
+        with self._lock:
+            fact = {
+                "id": uuid.uuid4().hex[:10],
+                "doc_id": index.doc_id,
+                "key": self.key(result["rewritten"]),
+                "question": result["rewritten"],
+                "answer": result["answer"],
+                "citations": [
+                    {**c, "hash": self._hash(by_id[c["slice_id"]].text)}
+                    for c in result["citations"]
+                    if c["slice_id"] in by_id
+                ],
+                "model": model,
+                "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "hits": 0,
+            }
+            self.facts = [f for f in self.facts if f["key"] != fact["key"]] + [fact]
+            self.facts = self.facts[-self.limit :]
+            self._save()
+            return fact
+
+    def forget(self, fact_id: str | None = None) -> int:
+        """Remove one fact (by id) or all; returns how many were removed."""
+        with self._lock:
+            before = len(self.facts)
+            self.facts = [] if fact_id is None else [f for f in self.facts if f["id"] != fact_id]
+            self._save()
+            return before - len(self.facts)
+
+    def _save(self) -> None:
+        if self.path is None:
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_name(self.path.name + ".tmp")
+        tmp.write_text(json.dumps(self.facts, indent=1), "utf-8")
+        os.replace(tmp, self.path)
+
+
 # -- the engine --------------------------------------------------------------------------------------
 
 
@@ -1359,7 +1519,12 @@ class Engine:
         return self.llm
 
     def ask(
-        self, question: str, *, memory: SessionMemory | None = None, passes: str | None = None
+        self,
+        question: str,
+        *,
+        memory: SessionMemory | None = None,
+        passes: str | None = None,
+        knowledge: KnowledgeBase | None = None,
     ) -> dict[str, Any]:
         t_all = time.perf_counter()
         timings: dict[str, float] = defaultdict(float)
@@ -1373,17 +1538,69 @@ class Engine:
         rewritten, used_memory = (
             memory.rewrite(question) if memory and self.opts.memory else (question, False)
         )
+        if knowledge is not None and self.opts.knowledge:
+            fact = knowledge.lookup(rewritten, self.index)
+            if fact is not None:  # a validated answer whose evidence is unchanged
+                cached: dict[str, Any] = {
+                    "question": question,
+                    "rewritten": rewritten,
+                    "answer": fact["answer"],
+                    "status": "answered",
+                    "subtasks": [],
+                    "citations": [
+                        {k: v for k, v in c.items() if k != "hash"} for c in fact["citations"]
+                    ],
+                    "verification": {
+                        "claims": 0,
+                        "supported": 0,
+                        "under_cited": [],
+                        "unsupported": [],
+                        "invalid_citations": [],
+                        "note": "reused a validated answer",
+                    },
+                    "context_tokens": 0,
+                    "models": [f"knowledge:{fact['model']}"],
+                    "memory": {
+                        "used": used_memory,
+                        "written": False,
+                        "knowledge_hit": fact["id"],
+                        "knowledge_saved_at": fact["created_at"],
+                    },
+                }
+                if memory is not None and self.opts.memory:
+                    cached["memory"]["written"] = memory.write_back(cached)
+                timings["total"] = (time.perf_counter() - t_all) * 1000
+                cached["timings_ms"] = {k: round(v, 1) for k, v in timings.items()}
+                return cached
         parts = decompose(rewritten) if self.opts.decompose else [rewritten]
         parts = parts or [rewritten]
         t = tick("decompose", t)
-        counter = [0]
+        counter = EidCounter()
         subtasks: list[dict[str, Any]] = []
         all_items: dict[str, Evidence] = {}
         findings: list[Finding] = []
-        for part in parts:
-            sub, finding, items = self._subtask(
-                part, counter, memory, passes or self.opts.passes, timings
-            )
+        run_passes = passes or self.opts.passes
+        per_task: list[dict[str, float]] = [defaultdict(float) for _ in parts]
+        if self.llm is not None and len(parts) > 1 and self.opts.parallel > 1:
+            # subtasks are independent: run their (slow) model calls side by side
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=min(self.opts.parallel, len(parts))) as pool:
+                futures = [
+                    pool.submit(self._subtask, part, counter, memory, run_passes, per_task[k])
+                    for k, part in enumerate(parts)
+                ]
+                outcomes = [f.result() for f in futures]
+            timings["parallel_subtasks"] = float(len(parts))
+        else:
+            outcomes = [
+                self._subtask(part, counter, memory, run_passes, per_task[k])
+                for k, part in enumerate(parts)
+            ]
+        for stage_times in per_task:
+            for name, ms in stage_times.items():
+                timings[name] += ms
+        for sub, finding, items in outcomes:
             subtasks.append(sub)
             findings.append(finding)
             all_items.update({it.eid: it for it in items})
@@ -1406,6 +1623,24 @@ class Engine:
                     f"- {s['text']} {f.text}" for s, f in zip(subtasks, findings, strict=True)
                 )
         cited = [e for f in findings for e in f.cited]
+        synthesis: dict[str, Any] | None = None
+        if self.opts.synthesize and self.llm is not None and len(answered) > 1:
+            # aggregation model: one answer from the subtask findings, kept only if it verifies
+            t = time.perf_counter()
+            merged = self.llm.synthesize(rewritten, findings)
+            check = verify([merged], all_items, self.index, rewritten)
+            worse = len(check["unsupported"]) > len(verification["unsupported"]) or bool(
+                check["invalid_citations"]
+            )
+            if merged.not_found or not merged.cited or worse:
+                synthesis = {
+                    "used": False,
+                    "reason": "the merged answer verified worse; kept the parts",
+                }
+            else:
+                answer, cited, verification = merged.text, merged.cited, check
+                synthesis = {"used": True, "reason": "merged answer verified as well as the parts"}
+            tick("synthesize", t)
         citations = []
         for eid in dict.fromkeys(cited):
             it = all_items[eid]
@@ -1432,6 +1667,13 @@ class Engine:
             "models": sorted({s["model"] for s in subtasks}),
             "memory": {"used": used_memory, "written": False},
         }
+        if synthesis is not None:
+            result["synthesis"] = synthesis
+        if knowledge is not None and self.opts.knowledge:
+            model = self.llm.name if self.llm else "extractive"
+            result["memory"]["knowledge_saved"] = (
+                knowledge.add(result, self.index, model) is not None
+            )
         if memory is not None and self.opts.memory:
             t = time.perf_counter()
             result["memory"]["written"] = memory.write_back(result)
@@ -1443,7 +1685,7 @@ class Engine:
     def _subtask(
         self,
         text: str,
-        counter: list[int],
+        counter: EidCounter,
         memory: SessionMemory | None,
         passes: str,
         timings: dict[str, float],
@@ -1513,7 +1755,7 @@ class Engine:
                     if _has(task, item, idx.lower[c.idx], idx.sets[c.idx]) and all(
                         it.idx != c.idx for it in items
                     ):
-                        counter[0] += 1
+                        new_eid = counter.next()
                         text_c, ratio = (
                             _compress(idx, task, c.idx)
                             if self.opts.compress
@@ -1521,7 +1763,7 @@ class Engine:
                         )
                         extra.append(
                             Evidence(
-                                f"E{counter[0]}",
+                                new_eid,
                                 c.idx,
                                 text_c,
                                 c.R,
@@ -2082,6 +2324,12 @@ class Store:
             raise ValueError("invalid session id")
         return SessionMemory(self.root / "sessions" / namespace / doc_id / f"{session}.json")
 
+    def knowledge(self, namespace: str, doc_id: str) -> KnowledgeBase:
+        """Validated answers for one document, kept per tenant (namespace)."""
+        if not (_SAFE_ID.match(namespace) and _SAFE_ID.match(doc_id)):
+            raise ValueError("invalid namespace or document id")
+        return KnowledgeBase(self.root / "knowledge" / namespace / f"{doc_id}.json")
+
     def profile(self, model_name: str) -> dict[str, Any] | None:
         path = self.root / "profiles" / (re.sub(r"[^A-Za-z0-9_.-]", "_", model_name) + ".json")
         if path.exists():
@@ -2504,6 +2752,7 @@ def run_bench(
     profile: dict[str, Any] | None = None,
     progress: Callable[[str], None] = print,
     embedder: Any = None,
+    calib_items: int = 10,
 ) -> dict[str, Any]:
     """Plant known facts into the real document and measure every system on them."""
     base_pages = [(p.number, p.text) for p in document.pages]
@@ -2560,7 +2809,9 @@ def run_bench(
             )
             if system == "rm3" and calibrate and llm is not None and calibration is None:
                 progress("  learning the model's positional curve (prompt-position study)")
-                calibration = calibrate_positions(engine, cases, progress=progress)
+                calibration = calibrate_positions(
+                    engine, cases, n_items=calib_items, progress=progress
+                )
                 engine.profile = calibration
             for case in cases:
                 memory = SessionMemory() if case.setup else None
@@ -3172,7 +3423,12 @@ class _Handler(BaseHTTPRequestHandler):
         profile = self.server.store.profile(llm.name) if llm else None
         engine = Engine(index, llm=llm, profile=profile, **self.server.semantic_for(index))
         passes = data.get("passes") if data.get("passes") in ("auto", "always", "off") else None
-        result = engine.ask(question, memory=memory, passes=passes)
+        result = engine.ask(
+            question,
+            memory=memory,
+            passes=passes,
+            knowledge=self.server.store.knowledge(ns, index.doc_id),
+        )
         if data.get("compare_baseline"):
             with self.server.lock:
                 qa = self.server.baselines.get(index.doc_id) or make_baseline(index, llm)
@@ -3326,11 +3582,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--n-ctx", type=int, default=4096, help="Context window for --llm local")
     ap.add_argument("--max-tokens", type=int, default=160, help="Answer length limit for the LLM")
     ap.add_argument(
+        "--synthesize",
+        action="store_true",
+        help="Merge multi-part answers with one extra LLM call (kept only if it verifies)",
+    )
+    ap.add_argument(
+        "--no-knowledge",
+        action="store_true",
+        help="Do not reuse or store validated answers across sessions",
+    )
+    ap.add_argument("--parallel", type=int, default=4, help="Subtasks answered at once (LLM)")
+    ap.add_argument(
         "--embed",
         default=os.environ.get("RM3_EMBED", "none"),
         help="Meaning-based retrieval: ollama:bge-m3 or local:PATH.gguf (default: none)",
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("memory", help="List or forget validated answers kept for a document")
+    p.add_argument("source")
+    p.add_argument("--forget", metavar="FACT_ID", help="Forget one fact")
+    p.add_argument("--forget-all", action="store_true", help="Forget every fact for this document")
     p = sub.add_parser("embed", help="Build meaning-based vectors for a document (needs --embed)")
     p.add_argument("source")
     p = sub.add_parser("ingest", help="Ingest a file, folder or .zip (PDF/TXT/MD)")
@@ -3364,6 +3635,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--seeds", type=int, default=3)
     p.add_argument("--systems", default="traditional,fine_slicing,rm3")
     p.add_argument("--calibrate", action="store_true", help="Learn the LLM's positional curve")
+    p.add_argument(
+        "--calib-items", type=int, default=10, help="Evidence items in the position study"
+    )
     p.add_argument("--qa", help="Your own questions: JSON list of {question, expect}")
     p.add_argument("--out", help="Write the full JSON report here")
     args = ap.parse_args(argv)
@@ -3397,8 +3671,28 @@ def _run(args: argparse.Namespace) -> int:
                 store.root, index, embedder, progress=lambda m: print(m, file=sys.stderr)
             )
             extra = {"vectors": vectors, "embedder": embedder}
-        return Engine(index, llm=llm, profile=profile, **extra)
+        opts = Options(
+            synthesize=args.synthesize,
+            knowledge=not args.no_knowledge,
+            parallel=max(1, args.parallel),
+        )
+        return Engine(index, llm=llm, profile=profile, options=opts, **extra)
 
+    if args.cmd == "memory":
+        index = _load_index(store, args.source)
+        kb = store.knowledge("local", index.doc_id)
+        if args.forget or args.forget_all:
+            n = kb.forget(None if args.forget_all else args.forget)
+            print(f"forgot {n} fact(s)")
+            return 0
+        if not kb.facts:
+            print("no validated answers stored for this document yet")
+        for f in kb.facts:
+            print(
+                f"{f['id']}  {f['created_at']}  used {f.get('hits', 0)}x  {f['model']}\n"
+                f"   Q: {f['question']}\n   A: {f['answer'][:200]}"
+            )
+        return 0
     if args.cmd == "embed":
         if embedder is None:
             raise SystemExit("embed needs --embed ollama:bge-m3 (or local:PATH.gguf)")
@@ -3422,7 +3716,12 @@ def _run(args: argparse.Namespace) -> int:
         memory = store.memory("local", index.doc_id, args.session)
         qa = make_baseline(index, llm) if args.compare else None
         for q in args.questions:
-            r = engine.ask(q, memory=memory, passes=args.passes)
+            r = engine.ask(
+                q,
+                memory=memory,
+                passes=args.passes,
+                knowledge=store.knowledge("local", index.doc_id),
+            )
             if qa is not None:
                 r["baseline"] = baseline_ask(qa, r["rewritten"])
             if args.json:
@@ -3463,7 +3762,10 @@ def _run(args: argparse.Namespace) -> int:
                 break
             if not q:
                 break
-            _print_result(engine.ask(q, memory=memory), verbose=False)
+            _print_result(
+                engine.ask(q, memory=memory, knowledge=store.knowledge("local", index.doc_id)),
+                verbose=False,
+            )
         return 0
     if args.cmd == "serve":
         token = os.environ.get("RM3_TOKEN") or None
@@ -3483,6 +3785,7 @@ def _run(args: argparse.Namespace) -> int:
             profile=profile,
             progress=lambda m: print(m, file=sys.stderr),
             embedder=embedder,
+            calib_items=args.calib_items,
         )
         if report.get("positional_calibration") and llm is not None:
             path = store.save_profile(llm.name, report["positional_calibration"])

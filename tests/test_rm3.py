@@ -18,6 +18,7 @@ from longdoc.rm3 import (
     NOT_FOUND,
     U_PROFILE,
     DocIndex,
+    EidCounter,
     Engine,
     Evidence,
     LLMReasoner,
@@ -179,13 +180,15 @@ def test_recursion_is_bounded(index: DocIndex) -> None:
 def test_paco_respects_budget_and_places_strongest_at_the_edges(index: DocIndex) -> None:
     task = make_task("What is the notice period for Service Heron-552?", index)
     cands = retrieve(index, task, 40)
-    items, meta = orchestrate(index, task, cands, Options(budget_tokens=400), U_PROFILE, [0])
+    items, meta = orchestrate(
+        index, task, cands, Options(budget_tokens=400), U_PROFILE, EidCounter()
+    )
     assert meta["used_tokens"] <= 400 * 1.25
     if len(items) >= 3:
         by_r = sorted(items, key=lambda e: -e.R)
         assert {items[0].eid, items[-1].eid} == {by_r[0].eid, by_r[1].eid}
         assert meta["utility_paco"] >= meta["utility_relevance"]
-    flat, _ = orchestrate(index, task, cands, Options(), FLAT_PROFILE, [0])
+    flat, _ = orchestrate(index, task, cands, Options(), FLAT_PROFILE, EidCounter())
     assert [e.R for e in flat if e.dependency_of is None] == sorted(
         (e.R for e in flat if e.dependency_of is None), reverse=True
     )
@@ -831,3 +834,161 @@ def test_ollama_embedder_uses_the_embed_endpoint() -> None:
     )
     with pytest.raises(SystemExit):
         make_embedder("weird")
+
+
+# -- definitions graph, governed knowledge, parallel subtasks, synthesis -------------------------
+
+DEFINED = (
+    "# 1. Definitions\n\n"
+    '"Service Credit" means ten percent (10%) of the monthly fee for the affected month.\n\n'
+    + FILLER * 2
+    + "\n\n# 7. Availability\n\nIf availability falls below 99.9%, Customer receives a Service Credit.\n\n"
+    + FILLER * 2
+)
+
+
+def test_defined_terms_bring_their_definition() -> None:
+    idx = DocIndex.build("d", "d", Document.from_text(DEFINED))
+    assert "service credit" in idx.definitions
+    r = Engine(idx).ask("What does the customer receive if availability falls below 99.9%?")
+    evidence = r["subtasks"][0]["evidence"]
+    definition = [e for e in evidence if "means ten percent" in e["text"]]
+    assert definition and definition[0]["via"] == "reference"  # added by the graph, not retrieval
+
+
+def test_knowledge_is_reused_only_while_its_evidence_is_unchanged(
+    tmp_path: Path, index: DocIndex
+) -> None:
+    store = Store(tmp_path)
+    kb = store.knowledge("tenantA", index.doc_id)
+    q = "What is the liability cap for Service Osprey-208?"
+    first = Engine(index).ask(q, knowledge=kb)
+    assert first["memory"]["knowledge_saved"] and "knowledge_hit" not in first["memory"]
+    again = Engine(index).ask(q, knowledge=store.knowledge("tenantA", index.doc_id))
+    assert again["memory"]["knowledge_hit"] and again["answer"] == first["answer"]
+    assert again["models"][0].startswith("knowledge:")
+    # another tenant does not see it
+    other = Engine(index).ask(q, knowledge=store.knowledge("tenantB", index.doc_id))
+    assert "knowledge_hit" not in other["memory"]
+    # if the cited text changes, the stored answer is not served
+    changed = DocIndex.from_json(index.to_json())
+    sid = first["citations"][0]["slice_id"]
+    for sl in changed.slices:
+        if sl.id == sid:
+            sl.text = sl.text.replace("12 million", "15 million")
+    fresh = Engine(changed).ask(q, knowledge=store.knowledge("tenantA", index.doc_id))
+    assert "knowledge_hit" not in fresh["memory"] and "15 million" in fresh["answer"]
+
+
+def test_unvalidated_answers_are_not_kept_and_facts_can_be_forgotten(
+    tmp_path: Path, index: DocIndex
+) -> None:
+    kb = Store(tmp_path).knowledge("t", index.doc_id)
+    conflict = Engine(index).ask("What is the notice period for Service Heron-552?", knowledge=kb)
+    assert conflict["status"] == "conflict" and not conflict["memory"]["knowledge_saved"]
+    Engine(index).ask("What is the liability cap for Service Osprey-208?", knowledge=kb)
+    assert len(kb.facts) == 1
+    assert kb.forget(kb.facts[0]["id"]) == 1 and kb.facts == []
+    with pytest.raises(ValueError, match="invalid"):
+        Store(tmp_path).knowledge("../x", index.doc_id)
+
+
+class SlowLLM(FakeLLM):
+    """Answers after a delay and records how many calls overlap."""
+
+    def __init__(self) -> None:
+        super().__init__("")
+        import threading
+
+        self.active = 0
+        self.peak = 0
+        self.lock = threading.Lock()
+
+    def _create(self, **kw: Any) -> Any:
+        import time as _time
+
+        with self.lock:
+            self.active += 1
+            self.peak = max(self.peak, self.active)
+        _time.sleep(0.2)
+        with self.lock:
+            self.active -= 1
+        content = kw["messages"][0]["content"]
+        eid = re.search(r"\[(E\d+)\]", content)
+        return SimpleNamespace(
+            content=[SimpleNamespace(text=f"Found it [{eid.group(1) if eid else 'E1'}].")],
+            usage=SimpleNamespace(input_tokens=10, output_tokens=3),
+        )
+
+
+def test_subtasks_run_in_parallel_with_unique_evidence_ids(index: DocIndex) -> None:
+    fake = SlowLLM()
+    engine = Engine(
+        index, llm=LLMReasoner(fake, "slow"), options=Options(passes="off", coverage_loop=False)
+    )
+    r = engine.ask(
+        "What is the liability cap for Service Osprey-208 and the notice period for Service Heron-553?"
+    )
+    assert len(r["subtasks"]) == 2 and fake.peak == 2 and r["timings_ms"]["parallel_subtasks"] == 2
+    eids = [e["eid"] for s in r["subtasks"] for e in s["evidence"]]
+    assert len(eids) == len(set(eids))
+    serial = SlowLLM()
+    Engine(index, llm=LLMReasoner(serial, "slow"), options=Options(parallel=1, passes="off")).ask(
+        "What is the liability cap for Service Osprey-208 and the notice period for Service Heron-553?"
+    )
+    assert serial.peak == 1
+
+
+def test_synthesis_is_kept_only_when_it_verifies(index: DocIndex) -> None:
+    q = "What is the liability cap for Service Osprey-208 and the notice period for Service Heron-553?"
+
+    class Merger(FakeLLM):
+        def __init__(self, merged: str) -> None:
+            super().__init__("")
+            self.merged = merged
+
+        def _create(self, **kw: Any) -> Any:
+            content = kw["messages"][0]["content"]
+            if "<findings>" in content:
+                text = self.merged
+            else:
+                m = re.search(r"\[(E\d+)\][^\n]*?(\d+ (?:million dollars|days))", content)
+                text = f"It is {m.group(2)} [{m.group(1)}]." if m else "NOT FOUND"
+            return SimpleNamespace(
+                content=[SimpleNamespace(text=text)],
+                usage=SimpleNamespace(input_tokens=1, output_tokens=1),
+            )
+
+    good = Engine(
+        index,
+        llm=LLMReasoner(
+            Merger("The cap is 12 million dollars [E1] and notice is 45 days [E7]."), "m"
+        ),
+        options=Options(synthesize=True, passes="off"),
+    )
+    r = good.ask(q)
+    ok_ids = {c["eid"] for c in r["citations"]}
+    if r["synthesis"]["used"]:
+        assert r["answer"].startswith("The cap is 12 million") and ok_ids
+    bad = Engine(
+        index,
+        llm=LLMReasoner(Merger("The cap is 99 million dollars [E1]."), "m"),
+        options=Options(synthesize=True, passes="off"),
+    ).ask(q)
+    assert bad["synthesis"]["used"] is False and "99 million" not in bad["answer"]
+
+
+def test_cli_memory_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from longdoc import rm3
+
+    doc = tmp_path / "c.txt"
+    doc.write_text(PAGES[2])
+    store = str(tmp_path / "s")
+    rm3.main(
+        ["--store", store, "ask", str(doc), "What is the liability cap for Service Osprey-208?"]
+    )
+    rm3.main(["--store", store, "memory", str(doc)])
+    out = capsys.readouterr().out
+    assert "Q: What is the liability cap for Service Osprey-208?" in out
+    rm3.main(["--store", store, "memory", str(doc), "--forget-all"])
+    assert "forgot 1 fact(s)" in capsys.readouterr().out
