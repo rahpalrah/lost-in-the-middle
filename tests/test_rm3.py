@@ -992,3 +992,85 @@ def test_cli_memory_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
     assert "Q: What is the liability cap for Service Osprey-208?" in out
     rm3.main(["--store", store, "memory", str(doc), "--forget-all"])
     assert "forgot 1 fact(s)" in capsys.readouterr().out
+
+
+# -- server access: several tokens, self-service keys, rate limits --------------------------------
+
+
+def _serve(tmp_path: Path, **kw: Any) -> tuple[Any, str]:
+    import threading
+
+    server = _Server(
+        ("127.0.0.1", 0), Store(tmp_path / "store"), kw.pop("token", None), None, 10_000_000, **kw
+    )
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+
+def _post(base: str, path: str, body: bytes, key: str | None) -> tuple[int, Any]:
+    headers = {"content-type": "application/json"}
+    if key:
+        headers["authorization"] = f"Bearer {key}"
+    req = urllib.request.Request(base + path, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return resp.status, json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read())
+
+
+def test_each_token_is_its_own_tenant(tmp_path: Path) -> None:
+    server, base = _serve(tmp_path, token=["key-a", "key-b"])
+    try:
+        status, doc = _post(base, "/api/ingest?name=c.txt", "\n\n".join(PAGES).encode(), "key-a")
+        assert status == 201
+        q = json.dumps(
+            {
+                "doc_id": doc["doc_id"],
+                "question": "What is the liability cap for Service Osprey-208?",
+            }
+        ).encode()
+        assert _post(base, "/api/ask", q, "key-a")[1]["memory"]["knowledge_saved"]
+        assert _post(base, "/api/ask", q, "key-a")[1]["memory"].get("knowledge_hit")
+        assert not _post(base, "/api/ask", q, "key-b")[1]["memory"].get("knowledge_hit")  # isolated
+        assert _post(base, "/api/ask", q, "nope")[0] == 401
+        assert _post(base, "/api/ask", q, None)[0] == 401
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_self_service_keys_from_the_accounts_file(tmp_path: Path) -> None:
+    import os
+    import time as _time
+
+    from longdoc.accounts import AccountStore
+
+    accounts_path = tmp_path / "accounts.json"
+    store = AccountStore(accounts_path)
+    _new, token = store.begin("ada@acme.io")
+    _email, user_key = store.verify(token)
+    server, base = _serve(tmp_path, token="admin-key", accounts_file=str(accounts_path))
+    try:
+        status, doc = _post(base, "/api/ingest?name=c.txt", "\n\n".join(PAGES).encode(), user_key)
+        assert status == 201
+        q = json.dumps({"doc_id": doc["doc_id"], "question": "What is the term?"}).encode()
+        assert _post(base, "/api/ask", q, user_key)[0] == 200
+        store.revoke("ada@acme.io")  # written by the other app; the server notices the change
+        os.utime(accounts_path, (_time.time() + 5, _time.time() + 5))
+        assert _post(base, "/api/ask", q, user_key)[0] == 401
+        assert _post(base, "/api/ask", q, "admin-key")[0] == 200
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_requests_are_rate_limited_per_tenant(tmp_path: Path) -> None:
+    server, base = _serve(tmp_path, token="k", rate_limit_per_min=3)
+    try:
+        body = json.dumps({"doc_id": "none", "question": "x"}).encode()
+        codes = [_post(base, "/api/ask", body, "k")[0] for _ in range(5)]
+        assert codes[:3] == [404, 404, 404] and codes[3:] == [429, 429]
+    finally:
+        server.shutdown()
+        server.server_close()

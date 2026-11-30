@@ -46,6 +46,8 @@ env_block() {  # the app's environment variables (uses PUBLIC_URL at render time
     cat <<ENV
           - { name: RM3_STORE, value: /data/rm3 }
           - { name: RM3_TOKEN, secretRef: admin-token }
+          - { name: RM3_ACCOUNTS_FILE, value: /data/accounts.json }
+          - { name: RM3_RATE_LIMIT_PER_MIN, value: "60" }
 ENV
   else
     cat <<ENV
@@ -221,6 +223,7 @@ Deployed RM3-RAG++.
   Web page:   ${PUBLIC_URL}          (upload a PDF, ask, benchmark)
   Health:     ${PUBLIC_URL}/api/health
   Token:      saved in ${ADMIN_FILE}  (paste it into the page's token box; never into chat)
+  Users:      keys from the main app's /register page work here too (shared accounts file)
   Answers come from the built-in extractive engine: a local LLM does not fit this container size.
 Delete everything later:  az group delete -n ${RG}
 DONE

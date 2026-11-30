@@ -3245,18 +3245,47 @@ class _Server(ThreadingHTTPServer):
         self,
         addr: tuple[str, int],
         store: Store,
-        token: str | None,
+        token: str | Sequence[str] | None,
         llm: LLMReasoner | None,
         max_upload: int,
+        *,
+        accounts_file: str | None = None,
+        rate_limit_per_min: int = 60,
     ) -> None:
+        from longdoc.api import RateLimiter
+
         super().__init__(addr, _Handler)
-        self.store, self.token, self.llm, self.max_upload = store, token, llm, max_upload
+        tokens = [token] if isinstance(token, str) else list(token or [])
+        self.tokens = [t for t in tokens if t]
+        self.token = self.tokens[0] if self.tokens else None
+        self.store, self.llm, self.max_upload = store, llm, max_upload
+        self.accounts_file = Path(accounts_file) if accounts_file else None
+        self._accounts: tuple[float, Any] | None = None
+        self.limiter = RateLimiter(rate_limit_per_min) if rate_limit_per_min > 0 else None
         self.jobs: dict[str, dict[str, Any]] = {}
         self.baselines: dict[str, Any] = {}
         self.lock = threading.Lock()
         self.embedder: Any = None
         self.vectors: dict[str, Vectors] = {}
         self.building: set[str] = set()
+
+    @property
+    def open(self) -> bool:
+        """No tokens and no accounts: anyone may use the server (local use only)."""
+        return not self.tokens and self.accounts_file is None
+
+    def account_for(self, key: str) -> str | None:
+        """The email of an active self-service key (from the longdoc app's accounts file)."""
+        if self.accounts_file is None or not self.accounts_file.exists():
+            return None
+        from longdoc.accounts import AccountStore
+
+        mtime = self.accounts_file.stat().st_mtime
+        with self.lock:
+            if self._accounts is None or self._accounts[0] != mtime:  # new sign-ups, revocations
+                self._accounts = (mtime, AccountStore(self.accounts_file))
+            accounts = self._accounts[1]
+        return accounts.authenticate(key)
 
     def semantic_for(self, index: DocIndex) -> dict[str, Any]:
         """Vectors for ``index`` if ready; otherwise start building them in the background."""
@@ -3324,14 +3353,38 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(status, {"error": code, "message": message})
 
     def _namespace(self) -> str | None:
-        """Tenant namespace for memory isolation; None if the token is wrong."""
+        """Tenant namespace for memory isolation; None if the key is missing or wrong."""
         auth = self.headers.get("Authorization", "")
         supplied = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
-        if self.server.token is None:
+        if self.server.open:
             return "public"
-        if supplied and secrets.compare_digest(supplied.encode(), self.server.token.encode()):
-            return "t" + hashlib.sha256(supplied.encode()).hexdigest()[:16]
+        if not supplied:
+            return None
+        for token in self.server.tokens:
+            if secrets.compare_digest(supplied.encode(), token.encode()):
+                return "t" + hashlib.sha256(supplied.encode()).hexdigest()[:16]
+        email = self.server.account_for(supplied)
+        if email:
+            return "u" + hashlib.sha256(email.encode()).hexdigest()[:16]
         return None
+
+    def _throttled(self, ns: str) -> bool:
+        limiter = self.server.limiter
+        if limiter is None:
+            return False
+        wait = limiter.check(f"{ns}|{self.client_address[0]}")
+        if wait is None:
+            return False
+        self.send_response(429)
+        body = json.dumps(
+            {"error": "rate_limited", "message": f"Too many requests; retry in {wait} s."}
+        ).encode()
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Retry-After", str(wait))
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        return True
 
     def _body(self, limit: int) -> bytes | None:
         try:
@@ -3371,6 +3424,8 @@ class _Handler(BaseHTTPRequestHandler):
         ns = self._namespace()
         if ns is None:
             return self._err(401, "unauthorized", "Missing or invalid token.")
+        if self._throttled(ns):
+            return None
         try:
             if url.path == "/api/ingest":
                 body = self._body(self.server.max_upload)
@@ -3472,14 +3527,25 @@ def serve(
     store: Store,
     host: str,
     port: int,
-    token: str | None,
+    token: str | Sequence[str] | None,
     llm: LLMReasoner | None,
     max_upload_mb: int = 50,
     embedder: Any = None,
+    *,
+    accounts_file: str | None = None,
+    rate_limit_per_min: int = 60,
 ) -> None:
-    server = _Server((host, port), store, token, llm, max_upload_mb * 1024 * 1024)
+    server = _Server(
+        (host, port),
+        store,
+        token,
+        llm,
+        max_upload_mb * 1024 * 1024,
+        accounts_file=accounts_file,
+        rate_limit_per_min=rate_limit_per_min,
+    )
     server.embedder = embedder
-    if token is None and host not in ("127.0.0.1", "localhost", "::1"):
+    if server.open and host not in ("127.0.0.1", "localhost", "::1"):
         print(
             "WARNING: listening on a public address WITHOUT a token. Set RM3_TOKEN.",
             file=sys.stderr,
@@ -3768,8 +3834,18 @@ def _run(args: argparse.Namespace) -> int:
             )
         return 0
     if args.cmd == "serve":
-        token = os.environ.get("RM3_TOKEN") or None
-        serve(store, args.host, args.port, token, llm, args.max_upload_mb, embedder)
+        tokens = [os.environ.get("RM3_TOKEN", ""), *os.environ.get("RM3_TOKENS", "").split(",")]
+        serve(
+            store,
+            args.host,
+            args.port,
+            [t.strip() for t in tokens if t.strip()],
+            llm,
+            args.max_upload_mb,
+            embedder,
+            accounts_file=os.environ.get("RM3_ACCOUNTS_FILE") or None,
+            rate_limit_per_min=int(os.environ.get("RM3_RATE_LIMIT_PER_MIN", "60")),
+        )
         return 0
     if args.cmd == "bench":
         document = load_document(args.file)
