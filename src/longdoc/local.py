@@ -230,7 +230,8 @@ class LlamaCppClient:
         if max_tokens == 0:  # cache warm-up request: nothing to generate
             return LocalMessage([], self.model_name, "max_tokens", LocalUsage(prompt_tokens, 0))
         budget = min(max_tokens, self.n_ctx - prompt_tokens - 64)
-        if budget < 256:
+        # Need room for the answer asked for, or a useful 256 tokens if more was asked.
+        if budget < min(max_tokens, 256):
             raise ContextWindowExceededError(prompt_tokens, self.n_ctx, min(max_tokens, 256))
 
         with self._lock:

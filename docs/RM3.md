@@ -1,0 +1,111 @@
+# RM3-RAG++: one script, any PDF, measured
+
+`rm3rag.py` ingests a full PDF, answers questions from the command line, a web page or an HTTP
+API, and measures accuracy, latency and positional robustness on **your** document against a
+traditional RAG baseline. Standard library only. Answers come from the built-in extractive
+engine (no model, no key), a local GGUF model through llama.cpp (Phi-3.5-mini was used here),
+Ollama, or a hosted API.
+
+```bash
+python rm3rag.py ask contract.pdf "What is the notice period and the liability cap?" -v
+python rm3rag.py chat contract.pdf                       # follow-ups use session memory
+python rm3rag.py --llm local ask contract.pdf "..."       # local Phi-3.5 (models/*.gguf)
+python rm3rag.py --llm ollama --model phi3.5 ask contract.pdf "..."
+RM3_TOKEN=choose-a-secret python rm3rag.py serve --host 0.0.0.0 --port 8080   # ask from anywhere
+python rm3rag.py bench contract.pdf --seeds 3 [--qa my_questions.json] [--llm local --calibrate]
+```
+
+`--llm local` needs `pip install llama-cpp-python` and a GGUF file (`scripts/download_models.sh`).
+Everything else needs nothing beyond Python 3.10+.
+
+## How the design maps to code
+
+| RM3-RAG++ mechanism | What the code does (`src/longdoc/rm3.py`) |
+|---|---|
+| M1 Fine slicing / atomic retrieval | ~80-word sentence-aligned slices inside headed sections, with page numbers; BM25 recall, rerank on idf-weighted coverage, entity and phrase match |
+| Knowledge graph | "Section 12.3", "Schedule C" references link slices to sections; referenced evidence is pulled in next to the slice that cites it |
+| M4 Recursive mapping / window isolation | Multi-part questions split into subtasks ("X and the Y for Z" -> two questions with the shared qualifier); each subtask gets its own small context |
+| Dependency resolution | Multi-hop bridging: an alias or code found next to the entity ("Project Kestrel-417 ... code VX-5312") is used to fetch the fact stated about the alias |
+| M2/M7 PACO | Mandatory evidence first, then greedy max of R*Q - lambda*tokens - mu*redundancy within a token budget; sentence compression (originals stay addressable); placement by a per-model positional curve P(x) |
+| M5 Evidence coverage mapping | Per subtask checklist (entities + key terms): retrieved / injected / evaluated; gaps trigger targeted or recursive passes, bounded by `max_depth` |
+| Verification | Every numeric or cited claim must appear in the evidence it cites; citations outside the context are rejected |
+| Contradictions | The same statement with different values is reported with both citations (added by the system when an LLM misses it) |
+| M6 Multi-pass positional verification | PACO, relevance and reversed orderings compared; disagreement = positional instability |
+| M3/M8 Memory | Per-session task state; follow-ups ("and its liability cap?") completed from the last verified entities; only verified, fully covered, conflict-free answers are written back; sessions isolated per access token |
+| LiM detection engine | `bench` classifies each wrong answer: retrieval, context omission, compression, positional, dependency, aggregation or reasoning failure |
+| Positional curve learned per model | `bench --llm ... --calibrate` puts the right evidence at the start, middle or end of a 10-item context and saves the measured curve; PACO then uses it |
+
+## What `bench` measures
+
+Known facts are planted at measured depths of your real PDF, each with confusable distractors
+(same name, different number): single needles at 11 depths, two needles in one question,
+multi-hop chains, a contradiction, an unanswerable question about a near-twin, and a follow-up
+that needs memory. Three systems answer the same questions:
+
+* **traditional**: parent-section retrieval (the longdoc library's default RAG);
+* **fine_slicing**: RM3's slices and retrieval with every other mechanism off;
+* **rm3**: the full pipeline.
+
+`--qa file.json` adds your own questions: `[{"question": "...", "expect": ["regex or text", ...]}]`
+(`"unanswerable": true` for questions the document cannot answer).
+
+## Results on the contract benchmark (53-page MSA, 4-core CPU)
+
+### Built-in extractive engine, 3 seeds (54 planted questions) + 15 human-written questions
+
+| | traditional | fine_slicing | rm3 |
+|---|---:|---:|---:|
+| planted facts, all | 46/54 | 41/54 | **54/54** |
+| - multi-hop | 1/6 | 0/6 | **6/6** |
+| - two needles in one question | 6/6 | 0/6 | 6/6 |
+| - contradiction (both values given) | 3/3 | 3/3 | 3/3 |
+| - unanswerable (declined) | 0/3 | 3/3 | **3/3** |
+| - follow-up (memory) | 3/3 | 2/3 | 3/3 |
+| - single needles (11 depths) | 33/33 | 33/33 | 33/33 |
+| citation precision | 0.41 | 0.91 | **1.00** |
+| context tokens per question | 2,798 | 635 | **178** |
+| answer length (words) | 38.6 | 11.5 | 15.2 |
+| latency p50 / p95 | 2.2 / 2.7 ms | 0.9 / 1.2 ms | 4.6 / 9.3 ms |
+| **15 human-written questions** | **11/15** | 9/15 | 10/15 |
+
+Read this carefully:
+
+* The planted suite was written together with the pipeline, and four bugs it exposed were fixed
+  before these numbers (paragraph merging, compression, contradiction detection, entity matching).
+  Treat 54/54 as "the mechanisms work as designed", not as a general accuracy.
+* On the human-written questions RM3 is **not better** than traditional RAG with this engine
+  (10 vs 11 of 15). Traditional RAG quotes several long passages (75 words on average there) and
+  is scored correct if the answer is anywhere in them; RM3 commits to one or two sentences. Its
+  misses are wording ambiguities ("notice the vendor must give" vs "notice the customer gives the
+  vendor") that a lexical engine cannot resolve.
+* Document depth does not hurt any of the three systems (0 pp variation): retrieval does not read
+  the document front to back. "Lost in the middle" is a property of the **prompt**, measured next.
+
+### Local Phi-3.5-mini (llama.cpp, Q4_K_M)
+
+PHI_RESULTS
+
+## Limits
+
+* Without an LLM, ordering cannot change answers (the extractive engine is order-independent),
+  so PACO's positioning only matters with a model, and only as much as the calibration shows.
+* Lexical retrieval misses paraphrases; add an embedding retriever for those.
+* The heuristics (decomposition on "and", entity patterns, contradiction = same statement with a
+  different number) are rules, not understanding; the coverage table shows when they miss.
+* Memory is per process plus a JSON file per session; use one server process per store.
+* Nothing here changes model weights: the system detects and compensates for positional loss; it
+  cannot remove a model's positional bias.
+
+## Deploying it (ask from anywhere)
+
+On the existing Azure setup, in Cloud Shell:
+
+```bash
+cd lost-in-the-middle && git pull
+MODE=rm3 SUBSCRIPTION=<your subscription id> bash deploy/azure/deploy.sh
+```
+
+This builds the image again and creates a second app (`longdoc-rm3`) with the web page. The access
+token is saved in `~/longdoc-rm3-token.txt` in Cloud Shell. A local LLM does not fit that
+container size, so the deployed app uses the extractive engine; point it at a GPU or an Ollama
+host for model answers.

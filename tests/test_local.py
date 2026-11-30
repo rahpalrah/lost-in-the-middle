@@ -82,6 +82,16 @@ def test_context_window_exceeded() -> None:
     assert info.value.n_ctx == 4096
 
 
+def test_short_answers_are_allowed_when_they_fit() -> None:
+    # Regression: asking for fewer than 256 answer tokens used to be rejected even with room.
+    client, fake = make_client()
+    message = client.beta.messages.create(
+        model="m", max_tokens=80, messages=[{"role": "user", "content": "short prompt"}]
+    )
+    assert message.stop_reason == "end_turn"
+    assert fake.calls[0]["max_tokens"] == 80
+
+
 def test_warm_cache_is_a_no_op() -> None:
     client, fake = make_client()
     qa = DocumentQA(Document.from_text("Some text."), client=client)

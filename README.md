@@ -60,6 +60,22 @@ the document does not contain the answer.
 > not verified. The Claude and OpenAI request paths have been tested against local stand-in
 > servers only, never against the live services.
 
+## RM3-RAG++: ask a whole PDF, measure the answers
+
+`rm3rag.py` is a single standard-library script that ingests a full PDF, answers from the CLI, a
+web page or an HTTP API, and benchmarks accuracy, latency and positional robustness on your own
+document against traditional RAG. It implements recursive decomposition, multi-hop dependency
+resolution, position-aware context orchestration, evidence-coverage checks, verification and
+session memory, with the built-in engine, a local model (Phi-3.5 via llama.cpp), Ollama or an API.
+
+```bash
+python rm3rag.py ask contract.pdf "What is the notice period and the liability cap?" -v
+RM3_TOKEN=secret python rm3rag.py serve --host 0.0.0.0 --port 8080
+python rm3rag.py bench contract.pdf --seeds 3
+```
+
+Design mapping, measured results and limits: [docs/RM3.md](docs/RM3.md).
+
 ## Let people register for their own key
 
 Turn on `/register`: people enter an email, get a verification link, then their own API key; you

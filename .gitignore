@@ -18,3 +18,6 @@ htmlcov/
 benchmarks/**/results/
 benchmarks/**/data/
 models/
+
+# RM3-RAG data
+rm3_store/

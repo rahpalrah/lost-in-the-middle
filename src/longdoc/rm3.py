@@ -1,0 +1,2844 @@
+"""RM3-RAG++: Recursive Multi-Model Memory-Augmented RAG with Position-Aware Context Orchestration.
+
+One file, standard library only. Ingest a full PDF, ask questions from anywhere (CLI, web page,
+HTTP API), and measure accuracy, latency and positional robustness against a traditional RAG
+baseline. Answers come from the built-in extractive engine (no model, no key), a local GGUF model
+through llama.cpp (for example Phi-3.5-mini), Ollama, or a hosted API.
+
+Pipeline for one question (mechanism numbers follow the RM3-RAG++ design):
+
+1. **Memory rewrite** (M3, M8): a follow-up such as "and its liability cap?" is completed from
+   validated session memory.
+2. **Decomposition / recursive mapping** (M4): a multi-part question becomes focused subtasks,
+   each answered in its own small context window.
+3. **Fine slicing + hybrid retrieval** (M1): ~80-word atomic slices; BM25 recall, then a rerank
+   on term coverage, entity match and phrase match.
+4. **Dependency resolution**: multi-hop bridging (an entity's alias or code found in one slice is
+   used to fetch the fact stated about the alias elsewhere) and cross-reference expansion through a
+   small knowledge graph of "Section 12.3" / "Schedule C" references.
+5. **Position-Aware Context Orchestration, PACO** (M2, M7): mandatory evidence first, then greedy
+   selection maximising sum(R*Q) - lambda*tokens - mu*redundancy inside a token budget; sentence
+   compression; and placement of evidence by a per-model positional-effectiveness curve P(x)
+   (the rearrangement that maximises sum(R*P*Q)). The curve is learned per model by ``bench``.
+6. **Reasoning** in each subtask's focused context, routed between the extractive engine and an
+   LLM (multi-model routing).
+7. **Evidence coverage mapping** (M5): a mandatory-evidence checklist per subtask (retrieved /
+   injected / evaluated); gaps trigger targeted recursive passes, bounded by ``max_depth``.
+8. **Conflict detection and verification**: contradictory values are surfaced with citations;
+   every numeric claim must appear in the evidence it cites.
+9. **Multi-pass positional verification** (M6): the same subtask under PACO, relevance and
+   reversed orderings; disagreement is flagged as positional instability.
+10. **Validated memory write-back**: only verified, fully covered, conflict-free answers.
+
+``bench`` adds a Lost-in-the-Middle detection report: each wrong answer is classified as a
+retrieval, context-omission, compression, positional, dependency, aggregation or reasoning failure.
+
+Honest limits: the extractive engine reads evidence order-independently, so PACO ordering cannot
+change its answers; the ordering matters only with an LLM, and only to the extent ``bench``
+measures. Nothing here changes model weights; it detects and compensates, it does not eliminate
+positional bias.
+
+Usage:
+    python rm3rag.py ingest contract.pdf
+    python rm3rag.py ask contract.pdf "What is the notice period and the liability cap?"
+    python rm3rag.py chat contract.pdf --llm local
+    python rm3rag.py serve --host 0.0.0.0 --port 8080        # web page + API (set RM3_TOKEN)
+    python rm3rag.py bench contract.pdf --seeds 3 [--llm local]
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import hashlib
+import heapq
+import json
+import math
+import os
+import random
+import re
+import secrets
+import statistics
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from collections import Counter, defaultdict
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import pairwise
+from pathlib import Path
+from typing import Any
+
+from longdoc.chunking import is_heading
+from longdoc.extractive import _GENERIC_STEMS as _EVERYDAY
+from longdoc.extractive import NOT_FOUND_TEXT as BASELINE_NOT_FOUND
+from longdoc.extractive import split_sentences
+from longdoc.loaders import load_bytes, load_document
+from longdoc.models import Document
+from longdoc.retrieval import tokenize
+
+__all__ = [
+    "DocIndex",
+    "Engine",
+    "ExtractiveReasoner",
+    "LLMReasoner",
+    "Options",
+    "SessionMemory",
+    "Store",
+    "decompose",
+    "main",
+    "make_llm",
+    "run_bench",
+]
+
+VERSION = "1.0"
+NOT_FOUND = "NOT FOUND: the document does not contain this information."
+DEFAULT_MODEL_PATH = "models/Phi-3.5-mini-instruct-Q4_K_M.gguf"
+
+# -- text utilities --------------------------------------------------------------------------------
+
+_CODE = re.compile(r"\b[A-Z][A-Za-z]{0,15}-\d{1,6}[A-Za-z0-9]*\b|\b[A-Z]{2,6}\d{2,}[A-Za-z0-9]*\b")
+_PROPER = re.compile(r"\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,3}\b")
+_LEADING = frozenset(
+    (  # noqa: SIM905
+        "The A An What Which Who When Where Why How Is Are Does Do Did And Or If In On At For Of "
+        "To By Under Per Please Tell Show List Explain Describe Compare Give"
+    ).split()
+)
+_NUM = re.compile(r"\d+(?:[.,]\d+)*")
+_CITE = re.compile(r"\[(E\d+)\]")
+_REF = re.compile(
+    r"\b(section|clause|article|schedule|exhibit|annex|appendix)\s+(\d+(?:\.\d+)*|[A-Z])\b", re.I
+)
+_HEAD_LABEL = re.compile(
+    r"^\s*(?:(section|clause|article|schedule|exhibit|annex|appendix)\s+)?(\d+(?:\.\d+)*|[A-Z])"
+    r"(?=[.):\s]|$)",
+    re.I,
+)
+_PRONOUN = re.compile(r"\b(it|its|they|their|them|this|that|these|those|he|she|his|her)\b", re.I)
+_WANTS_NUMBER = re.compile(
+    r"\b(how\s+(many|much|long|often|soon|quickly|far)|when|within|deadline|date|period|cap|limit|"
+    r"fee|fees|price|cost|budget|rate|term|uptime|percentage|percent|amount|number|duration|days|"
+    r"months|years|hours|minimum|maximum)\b",
+    re.I,
+)
+_QPREFIX = re.compile(
+    r"^((?:what|which|who|when|where|why|how(?:\s+(?:many|much|long|often|soon))?)\s+"
+    r"(?:is|are|was|were|does|do|did|can|must|should|will|has|have)\b)",
+    re.I,
+)
+_SPLIT_AND = re.compile(
+    r"\s*,?\s+(?:and|as well as|also)\s+(?=(?:what|which|who|when|where|how|why|the|its|their|"
+    r"is|are|does|do)\b)",
+    re.I,
+)
+_COMPARE = re.compile(
+    r"^(?:compare|contrast)\s+(?:the\s+)?(?P<attr>.+?)\s+(?:of|for|in|between)\s+(?P<x>.+?)\s+"
+    r"(?:and|vs\.?|versus|with)\s+(?P<y>.+)$",
+    re.I,
+)
+_QUALIFIER = re.compile(r"\s+((?:for|of|in|under|by)\s+.+)$", re.I)
+_GENERIC = frozenset(
+    tokenize(
+        "what which who whom whose when where why how much many long often soon tell explain "
+        "describe give list detail details information document say says state mention provide "
+        "find show need know please does do did is are was were can could should would will "
+        "regarding about"
+    )
+)
+
+
+def _norm(text: str) -> str:
+    return " ".join(text.lower().split())
+
+
+def _numbers(text: str) -> set[str]:
+    return {n.replace(",", "") for n in _NUM.findall(_CITE.sub(" ", text))}
+
+
+def _words(text: str) -> int:
+    return len(text.split())
+
+
+def _tokens_est(text: str) -> int:
+    return max(1, round(_words(text) * 4 / 3))
+
+
+def entities_in(text: str) -> list[str]:
+    """Codes ("Kestrel-417", "VX-5312") and multi-word proper names, in order, de-duplicated."""
+    found = [m.group(0) for m in _CODE.finditer(text)]
+    for m in _PROPER.finditer(text):
+        words = m.group(0).split()
+        while words and words[0] in _LEADING:
+            words = words[1:]
+        if len(words) >= 2:
+            found.append(" ".join(words))
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in found:
+        key = item.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(item)
+    return out
+
+
+def _wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    if n == 0:
+        return (0.0, 0.0)
+    p = k / n
+    d = 1 + z * z / n
+    c = (p + z * z / (2 * n)) / d
+    h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return (round(max(0.0, c - h), 3), round(min(1.0, c + h), 3))
+
+
+def _pct(values: Sequence[float], q: float) -> float | None:
+    if not values:
+        return None
+    s = sorted(values)
+    return round(s[min(len(s) - 1, max(0, math.ceil(q * len(s)) - 1))], 1)
+
+
+# -- fine slicing and the document index (M1, knowledge graph) ------------------------------------
+
+
+@dataclass
+class Slice:
+    """An atomic unit of evidence: ~80 words inside one section, with its page."""
+
+    id: str
+    section: str
+    heading: str
+    text: str
+    page: int | None
+    order: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "section": self.section,
+            "heading": self.heading,
+            "text": self.text,
+            "page": self.page,
+            "order": self.order,
+        }
+
+
+def build_slices(
+    document: Document, *, target_words: int = 80, max_words: int = 140
+) -> list[Slice]:
+    """Split pages into sections (by headings) and sections into sentence-aligned slices."""
+    slices: list[Slice] = []
+    section_no = 0
+    heading = ""
+    pending: list[tuple[str, int | None, int]] = []  # (sentence, page, paragraph no.)
+    paragraph_no = 0
+
+    def emit() -> None:
+        if pending:
+            parts: list[str] = []
+            for k, (sentence, _page, para) in enumerate(pending):
+                if k and para != pending[k - 1][2]:
+                    parts.append("\n\n")  # keep paragraph breaks: sentences never merge across them
+                elif k:
+                    parts.append(" ")
+                parts.append(sentence)
+            text = "".join(parts)
+            slices.append(
+                Slice(
+                    f"s{len(slices):05d}",
+                    f"sec{section_no:04d}",
+                    heading,
+                    text,
+                    pending[0][1],
+                    len(slices),
+                )
+            )
+            pending.clear()
+
+    def add_paragraph(lines: list[str], page: int | None) -> None:
+        nonlocal paragraph_no
+        if not lines:
+            return
+        paragraph_no += 1
+        for sentence in split_sentences(" ".join(lines)):
+            words = sentence.split()
+            while len(words) > max_words:  # a run-on "sentence" (tables, lists)
+                pending.append((" ".join(words[:max_words]), page, paragraph_no))
+                emit()
+                words = words[max_words:]
+            pending.append((" ".join(words), page, paragraph_no))
+            if sum(_words(s) for s, _p, _n in pending) >= target_words:
+                emit()
+        lines.clear()
+
+    for page in document.pages:
+        lines: list[str] = []
+        for raw in page.text.splitlines():
+            line = raw.strip()
+            if not line:
+                add_paragraph(lines, page.number)
+            elif len(line) <= 100 and is_heading(line):
+                add_paragraph(lines, page.number)
+                emit()
+                section_no += 1
+                heading = line
+            else:
+                lines.append(line)
+        add_paragraph(lines, page.number)
+    emit()
+    return slices
+
+
+class _BM25:
+    def __init__(self, docs: list[list[str]], k1: float = 1.5, b: float = 0.75) -> None:
+        self.k1, self.b = k1, b
+        self.tfs = [Counter(d) for d in docs]
+        self.lens = [len(d) for d in docs]
+        self.avg = (sum(self.lens) / len(self.lens)) if self.lens else 1.0
+        df: Counter[str] = Counter()
+        for tf in self.tfs:
+            df.update(tf.keys())
+        n = len(docs)
+        self.idf = {t: math.log(1 + (n - f + 0.5) / (f + 0.5)) for t, f in df.items()}
+        self.post: dict[str, list[int]] = defaultdict(list)
+        for i, tf in enumerate(self.tfs):
+            for t in tf:
+                self.post[t].append(i)
+
+    def search(self, terms: Sequence[str], k: int) -> list[tuple[int, float]]:
+        scores: dict[int, float] = defaultdict(float)
+        for t in set(terms):
+            idf = self.idf.get(t)
+            if not idf:
+                continue
+            for i in self.post[t]:
+                tf = self.tfs[i][t]
+                norm = self.k1 * (1 - self.b + self.b * self.lens[i] / (self.avg or 1.0))
+                scores[i] += idf * tf * (self.k1 + 1) / (tf + norm)
+        return heapq.nlargest(k, scores.items(), key=lambda kv: (kv[1], -kv[0]))
+
+
+class DocIndex:
+    """Slices plus BM25, idf, duplicate counts and a section cross-reference graph."""
+
+    def __init__(
+        self,
+        doc_id: str,
+        name: str,
+        slices: list[Slice],
+        pages: list[tuple[int | None, str]],
+        meta: dict[str, Any] | None = None,
+    ) -> None:
+        self.doc_id, self.name, self.slices, self.pages = doc_id, name, slices, pages
+        self.meta = meta or {}
+        self.tokens = [tokenize(f"{s.heading} {s.text}") for s in slices]
+        self.sets = [set(t) for t in self.tokens]
+        self.lower = [f"{s.heading} {s.text}".lower() for s in slices]
+        self.bm25 = _BM25(self.tokens)
+        dup = Counter(_norm(s.text) for s in slices)
+        self.dup = [dup[_norm(s.text)] for s in slices]
+        self.by_section: dict[str, list[int]] = defaultdict(list)
+        self.labels: dict[str, list[str]] = defaultdict(list)  # "12.3" / "schedule c" -> sections
+        for i, s in enumerate(slices):
+            if not self.by_section[s.section]:
+                m = _HEAD_LABEL.match(s.heading or "")
+                if m:
+                    kind, num = (m.group(1) or "").lower(), m.group(2).lower()
+                    self.labels[num].append(s.section)
+                    if kind:
+                        self.labels[f"{kind} {num}"].append(s.section)
+            self.by_section[s.section].append(i)
+        self.refs: list[list[str]] = []
+        for s in slices:
+            keys = []
+            for kind, num in _REF.findall(s.text):
+                key = f"{kind.lower()} {num.lower()}"
+                keys.append(key if key in self.labels else num.lower())
+            self.refs.append([k for k in dict.fromkeys(keys) if k in self.labels])
+
+    @classmethod
+    def build(cls, doc_id: str, name: str, document: Document) -> DocIndex:
+        t0 = time.perf_counter()
+        slices = build_slices(document)
+        pages = [(p.number, p.text) for p in document.pages]
+        index = cls(doc_id, name, slices, pages)
+        index.meta = {
+            "name": name,
+            "pages": len(pages),
+            "slices": len(slices),
+            "sections": len(index.by_section),
+            "words": sum(_words(s.text) for s in slices),
+            "ingest_ms": round((time.perf_counter() - t0) * 1000, 1),
+            "ingested_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+        return index
+
+    def document(self) -> Document:
+        from longdoc.models import Page
+
+        return Document(
+            pages=tuple(Page(text=t, number=n) for n, t in self.pages), source=self.name
+        )
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "version": 1,
+            "doc_id": self.doc_id,
+            "name": self.name,
+            "meta": self.meta,
+            "pages": [[n, t] for n, t in self.pages],
+            "slices": [s.to_dict() for s in self.slices],
+        }
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> DocIndex:
+        slices = [Slice(**s) for s in data["slices"]]
+        pages = [(p[0], p[1]) for p in data["pages"]]
+        return cls(data["doc_id"], data["name"], slices, pages, data.get("meta"))
+
+    def idf(self, term: str) -> float:
+        """Idf of ``term`` (0.0 for a term the document never uses)."""
+        return self.bm25.idf.get(term, 0.0)
+
+    def seen(self, term: str) -> bool:
+        return term in self.bm25.idf
+
+    def wcov(self, terms: Sequence[str], token_set: set[str]) -> float:
+        """idf-weighted share of ``terms`` present in ``token_set`` (1.0 when no terms)."""
+        if not terms:
+            return 1.0
+        known = [t for t in terms if self.seen(t)]
+        if not known:
+            return 0.0
+        total = sum(self.idf(t) for t in known) or 1.0
+        return sum(self.idf(t) for t in known if t in token_set) / total
+
+    def search(self, terms: Sequence[str], k: int) -> list[tuple[int, float]]:
+        return self.bm25.search(terms, k)
+
+    def referenced(self, i: int) -> list[int]:
+        out: list[int] = []
+        for key in self.refs[i]:
+            for sec in self.labels[key]:
+                if sec != self.slices[i].section:
+                    out.extend(self.by_section[sec])
+        return out
+
+
+# -- tasks, decomposition (M4) ---------------------------------------------------------------------
+
+
+@dataclass
+class Task:
+    """One focused subtask and its mandatory-evidence checklist."""
+
+    text: str
+    terms: list[str]
+    entities: list[str]
+    key_terms: list[str]
+    mandatory: list[str]
+    wants_number: bool
+    unseen_share: float = 0.0  # share of topical words the document never uses
+    aliases: dict[str, int] = field(default_factory=dict)  # alias -> slice index that links it
+    hops: list[dict[str, Any]] = field(default_factory=list)
+
+    def entity_keys(self) -> list[str]:
+        return [e.lower() for e in self.entities]
+
+    def has_entity(self, lowered: str) -> bool:
+        if not self.entities:
+            return True
+        if all(e in lowered for e in self.entity_keys()):
+            return True
+        return any(a in lowered for a in self.aliases)
+
+
+def make_task(text: str, index: DocIndex) -> Task:
+    entities = entities_in(text)
+    codes = [e for e in entities if _CODE.fullmatch(e)]
+    if codes:  # a precise identifier is what must match; "Service Kestrel" would also match twins
+        entities = codes
+    entity_tokens = set(tokenize(" ".join(entities)))
+    terms = [t for t in dict.fromkeys(tokenize(text)) if t not in _GENERIC and t not in _EVERYDAY]
+    key = [t for t in terms if t not in entity_tokens]
+    unseen = [t for t in key if not index.seen(t)]
+    ranked = sorted((t for t in key if index.seen(t)), key=lambda t: -index.idf(t))
+    mandatory = [e.lower() for e in entities] + ranked[: (1 if entities else 2)]
+    return Task(
+        text,
+        terms,
+        entities,
+        key,
+        mandatory,
+        bool(_WANTS_NUMBER.search(text)),
+        round(len(unseen) / len(key), 3) if key else 0.0,
+    )
+
+
+def decompose(question: str) -> list[str]:
+    """Split a multi-part question into self-contained subtasks (at most six)."""
+    q = " ".join(question.split()).strip()
+    if not q:
+        return []
+    parts = [p.strip() for p in re.split(r"\?\s*|;\s+", q) if p.strip()]
+    out: list[str] = []
+    for part in parts:
+        m = _COMPARE.match(part)
+        if m:
+            out += [f"What is the {m['attr']} of {m['x']}", f"What is the {m['attr']} of {m['y']}"]
+            continue
+        pieces = [p.strip(" ,") for p in _SPLIT_AND.split(part) if p.strip(" ,")]
+        if len(pieces) > 1:
+            prefix = _QPREFIX.match(pieces[0])
+            fixed = [pieces[0]]
+            for piece in pieces[1:]:
+                if prefix and not re.match(
+                    r"(what|which|who|when|where|how|why|is|are|does|do)\b", piece, re.I
+                ):
+                    piece = f"{prefix.group(1)} {piece}"
+                fixed.append(piece)
+            last_q = _QUALIFIER.search(fixed[-1])
+            if last_q and entities_in(last_q.group(1)):
+                fixed = [f if entities_in(f) else f"{f} {last_q.group(1)}" for f in fixed]
+            out += fixed
+        else:
+            out.append(part)
+    return [s if s.endswith("?") else s + "?" for s in out][:6]
+
+
+# -- retrieval, rerank and bridging ----------------------------------------------------------------
+
+
+@dataclass
+class Cand:
+    idx: int
+    R: float
+    via: str = "retrieval"
+
+
+def retrieve(index: DocIndex, task: Task, k: int) -> list[Cand]:
+    """BM25 recall, then rerank on idf-weighted coverage, entity match and phrase match."""
+    entity_terms = tokenize(" ".join(task.entities + list(task.aliases)))
+    hits = index.search(task.terms + entity_terms, k)
+    if not hits:
+        return []
+    top = hits[0][1] or 1.0
+    qtok = tokenize(task.text)
+    bigrams = set(pairwise(qtok))
+    out = []
+    for i, score in hits:
+        cov = index.wcov(task.key_terms or task.terms, index.sets[i])
+        ent = 1.0 if task.has_entity(index.lower[i]) else 0.0
+        big = 0.0
+        if bigrams:
+            toks = index.tokens[i]
+            big = len(bigrams & set(pairwise(toks))) / len(bigrams)
+        if task.entities:
+            r = 0.3 * score / top + 0.3 * cov + 0.3 * ent + 0.1 * big
+        else:
+            r = 0.4 * score / top + 0.5 * cov + 0.1 * big
+        out.append(Cand(i, round(r, 4)))
+    out.sort(key=lambda c: (-c.R, c.idx))
+    return out
+
+
+def bridge(index: DocIndex, task: Task, cands: list[Cand], max_hops: int = 2) -> list[Cand]:
+    """Multi-hop dependency resolution through aliases and codes (e.g. a project's budget code)."""
+    if not task.entities or not task.key_terms:
+        return []
+    for c in cands[:10]:
+        if (
+            task.has_entity(index.lower[c.idx])
+            and index.wcov(task.key_terms, index.sets[c.idx]) >= 0.6
+        ):
+            return []  # the fact is stated directly about the entity
+    added: list[Cand] = []
+    keys = set(task.entity_keys())
+    for _hop in range(max_hops):
+        votes: Counter[str] = Counter()
+        source: dict[str, tuple[int, str]] = {}
+        for c in cands[:15] + added:
+            low = index.lower[c.idx]
+            if not task.has_entity(low):
+                continue
+            for sent in split_sentences(index.slices[c.idx].text):
+                sl = sent.lower()
+                if not (any(e in sl for e in keys) or any(a in sl for a in task.aliases)):
+                    continue
+                for b in entities_in(sent):
+                    bl = b.lower()
+                    if bl in keys or bl in task.aliases or any(bl in e or e in bl for e in keys):
+                        continue
+                    votes[bl] += 1
+                    source.setdefault(bl, (c.idx, sent))
+        found = False
+        for alias, _n in votes.most_common(3):
+            for i, _score in index.search(task.key_terms + tokenize(alias), 12):
+                if alias in index.lower[i] and index.wcov(task.key_terms, index.sets[i]) >= 0.5:
+                    src, sent = source[alias]
+                    task.aliases[alias] = src
+                    task.hops.append(
+                        {
+                            "from": task.entities[0],
+                            "to": alias,
+                            "via_slice": index.slices[src].id,
+                            "sentence": sent,
+                            "fact_slice": index.slices[i].id,
+                        }
+                    )
+                    added += [Cand(src, 1.0, "hop-source"), Cand(i, 1.0, f"bridge:{alias}")]
+                    found = True
+                    break
+            if found:
+                break
+        if not found or index.wcov(task.key_terms, index.sets[added[-1].idx]) >= 0.6:
+            break
+    return added
+
+
+# -- PACO: position-aware context orchestration (M2, M7) -------------------------------------------
+
+
+@dataclass
+class Evidence:
+    eid: str
+    idx: int
+    text: str
+    R: float
+    via: str
+    position: int = 0
+    dependency_of: str | None = None
+    kept_ratio: float = 1.0
+
+
+@dataclass
+class Options:
+    """Pipeline switches. All on = RM3-RAG++; the ``fine_slicing`` preset switches most off."""
+
+    decompose: bool = True
+    bridge: bool = True
+    paco: bool = True
+    compress: bool = True
+    graph: bool = True
+    coverage_loop: bool = True
+    memory: bool = True
+    passes: str = "auto"  # auto | always | off
+    budget_tokens: int = 900
+    candidates: int = 40
+    max_items: int = 6
+    max_depth: int = 3
+    lam: float = 0.02
+    mu: float = 0.35
+    route: str = "llm"  # llm | hybrid  (used only when an LLM is configured)
+
+    @classmethod
+    def fine_slicing(cls) -> Options:
+        return cls(
+            decompose=False,
+            bridge=False,
+            paco=False,
+            compress=False,
+            graph=False,
+            coverage_loop=False,
+            memory=False,
+            passes="off",
+        )
+
+
+def curve_value(profile: dict[str, Any], x: float) -> float:
+    """Positional effectiveness P(x), x in [0, 1], by linear interpolation of the profile curve."""
+    pts = profile.get("curve") or [1.0]
+    if len(pts) == 1:
+        return float(pts[0])
+    pos = x * (len(pts) - 1)
+    lo = math.floor(pos)
+    hi = min(len(pts) - 1, lo + 1)
+    return float(pts[lo] + (pts[hi] - pts[lo]) * (pos - lo))
+
+
+FLAT_PROFILE: dict[str, Any] = {
+    "name": "flat",
+    "curve": [1.0],
+    "source": "order-independent reasoner",
+}
+U_PROFILE: dict[str, Any] = {
+    "name": "u-shape (prior)",
+    "curve": [1.0, 0.85, 0.75, 0.85, 1.0],
+    "source": "prior from Liu et al. 2023; replace with bench --calibrate",
+}
+
+
+def _compress(index: DocIndex, task: Task, i: int) -> tuple[str, float]:
+    """Keep the sentences that bear on the task; paragraph breaks are preserved."""
+    original = index.slices[i].text
+    paragraphs = [split_sentences(p) for p in re.split(r"\n\s*\n", original) if p.strip()]
+    flat = [(pi, s) for pi, sents in enumerate(paragraphs) for s in sents]
+    if len(flat) <= 1:
+        return original, 1.0
+    terms = set(task.terms)
+    keep: set[int] = set()
+    best, best_score = 0, -1
+    for j, (_pi, sentence) in enumerate(flat):
+        sl = sentence.lower()
+        score = len(set(tokenize(sentence)) & terms)
+        score += 2 if any(e in sl for e in task.entity_keys()) else 0
+        score += 2 if any(a in sl for a in task.aliases) else 0
+        if score > best_score:
+            best, best_score = j, score
+        if score > 0:
+            keep.add(j)
+    keep.add(best)
+    out: list[str] = []
+    for j in sorted(keep):
+        if out:
+            out.append("\n\n" if flat[j][0] != flat[j - 1][0] or j - 1 not in keep else " ")
+        out.append(flat[j][1])
+    text = "".join(out)
+    return text, round(len(text) / max(1, len(original)), 3)
+
+
+def orchestrate(
+    index: DocIndex,
+    task: Task,
+    cands: list[Cand],
+    opts: Options,
+    profile: dict[str, Any],
+    counter: list[int],
+) -> tuple[list[Evidence], dict[str, Any]]:
+    """Select, compress and position evidence for one subtask."""
+
+    def new_eid() -> str:
+        counter[0] += 1
+        return f"E{counter[0]}"
+
+    pool = cands[: opts.candidates]
+    chosen: list[Cand] = []
+    used = 0
+    meta: dict[str, Any] = {"budget_tokens": opts.budget_tokens, "omitted": []}
+
+    def cost(c: Cand) -> int:
+        return _tokens_est(index.slices[c.idx].text)
+
+    def fits(c: Cand) -> bool:
+        return used + cost(c) <= opts.budget_tokens or not chosen
+
+    if not opts.paco:  # plain fine-slicing RAG: top-k by score within the budget, relevance order
+        for c in pool:
+            if len(chosen) >= opts.max_items:
+                break
+            if fits(c):
+                chosen.append(c)
+                used += cost(c)
+        plain = [Evidence(new_eid(), c.idx, index.slices[c.idx].text, c.R, c.via) for c in chosen]
+        for pos, it in enumerate(plain):
+            it.position = pos
+        meta.update(used_tokens=used, order="relevance")
+        return plain, meta
+
+    # 1. Mandatory evidence and resolved dependencies (hops) first.
+    for c in pool:
+        if c.via != "retrieval" and c not in chosen and fits(c):
+            chosen.append(c)
+            used += cost(c)
+    for m in task.mandatory:
+        if any(_has(task, m, index.lower[c.idx], index.sets[c.idx]) for c in chosen):
+            continue
+        for c in pool:
+            if _has(task, m, index.lower[c.idx], index.sets[c.idx]):
+                if fits(c):
+                    chosen.append(c)
+                    used += cost(c)
+                else:
+                    meta["omitted"].append(index.slices[c.idx].id)
+                break
+    # 2. Greedy: maximise R*Q - lambda*tokens - mu*redundancy.
+    while len(chosen) < opts.max_items:
+        best: tuple[float, Cand] | None = None
+        for c in pool:
+            if c in chosen or not fits(c):
+                continue
+            red = max(
+                (
+                    len(index.sets[c.idx] & index.sets[o.idx])
+                    / max(1, len(index.sets[c.idx] | index.sets[o.idx]))
+                    for o in chosen
+                ),
+                default=0.0,
+            )
+            q = 0.85 if _words(index.slices[c.idx].text) < 8 else 1.0
+            q *= 0.9 if index.dup[c.idx] > 2 else 1.0
+            value = c.R * q - opts.lam * cost(c) / 100 - opts.mu * red
+            if best is None or value > best[0]:
+                best = (value, c)
+        if best is None or best[0] <= 0.05:
+            break
+        chosen.append(best[1])
+        used += cost(best[1])
+    # 3. Knowledge-graph dependency expansion ("see Section 12.3").
+    deps: dict[int, int] = {}
+    if opts.graph:
+        for c in list(chosen):
+            for j in index.referenced(c.idx):
+                if j in deps or any(o.idx == j for o in chosen):
+                    continue
+                if (
+                    index.wcov(task.key_terms or task.terms, index.sets[j]) >= 0.5
+                    and used + _tokens_est(index.slices[j].text) <= opts.budget_tokens * 1.25
+                ):
+                    deps[j] = c.idx
+                    used += _tokens_est(index.slices[j].text)
+                    break
+    # 4. Compression to the sentences that matter (originals stay addressable by slice id).
+    items: list[Evidence] = []
+    for c in chosen:
+        text, ratio = (
+            _compress(index, task, c.idx) if opts.compress else (index.slices[c.idx].text, 1.0)
+        )
+        items.append(Evidence(new_eid(), c.idx, text, c.R, c.via, kept_ratio=ratio))
+    # 5. Positioning: strongest evidence into the slots the model uses best.
+    n = len(items)
+    slots = sorted(
+        range(n), key=lambda j: (-curve_value(profile, j / (n - 1) if n > 1 else 0.0), j)
+    )
+    ranked = sorted(items, key=lambda it: (-it.R, it.idx))
+    placed: list[Evidence | None] = [None] * n
+    for it, slot in zip(ranked, slots, strict=True):
+        placed[slot] = it
+    ordered = [it for it in placed if it is not None]
+    final: list[Evidence] = []
+    for it in ordered:
+        final.append(it)
+        for j, parent in deps.items():
+            if parent == it.idx:
+                text, ratio = (
+                    _compress(index, task, j) if opts.compress else (index.slices[j].text, 1.0)
+                )
+                final.append(
+                    Evidence(
+                        new_eid(),
+                        j,
+                        text,
+                        it.R * 0.8,
+                        "reference",
+                        dependency_of=it.eid,
+                        kept_ratio=ratio,
+                    )
+                )
+    for pos, it in enumerate(final):
+        it.position = pos
+    n_final = len(final)
+
+    def utility(seq: list[Evidence]) -> float:
+        return sum(
+            e.R * curve_value(profile, k / (n_final - 1) if n_final > 1 else 0.0)
+            for k, e in enumerate(seq)
+        )
+
+    meta.update(
+        used_tokens=sum(_tokens_est(e.text) for e in final),
+        order=profile.get("name", "flat"),
+        utility_paco=round(utility(final), 3),
+        utility_relevance=round(utility(sorted(final, key=lambda e: -e.R)), 3),
+        references_added=len(deps),
+    )
+    return final, meta
+
+
+def _has(task: Task, item: str, lowered: str, token_set: set[str]) -> bool:
+    if item in task.entity_keys():
+        return item in lowered or any(a in lowered for a in task.aliases)
+    return item in token_set
+
+
+# -- reasoners (multi-model routing) ---------------------------------------------------------------
+
+
+@dataclass
+class Finding:
+    text: str
+    cited: list[str]
+    not_found: bool
+    model: str
+    conflict: dict[str, Any] | None = None
+    usage: dict[str, int] = field(default_factory=dict)
+
+
+class ExtractiveReasoner:
+    """Quotes the best supporting sentence(s). No model, deterministic, order-independent."""
+
+    name = "extractive"
+
+    def reason(
+        self,
+        task: Task,
+        items: list[Evidence],
+        index: DocIndex,
+        memory: list[dict[str, Any]] | None = None,
+    ) -> Finding:
+        if task.unseen_share >= 0.5:  # most topical words never occur in the document
+            return Finding(NOT_FOUND, [], True, self.name)
+        scored: list[tuple[float, float, int, str, Evidence]] = []
+        other_codes_ok = set(task.entity_keys()) | set(task.aliases)
+        for it in items:
+            if not task.has_entity(index.lower[it.idx]):
+                continue
+            for s in split_sentences(it.text):
+                st = set(tokenize(s))
+                sl = s.lower()
+                terms = task.key_terms or task.terms
+                own = index.wcov(terms, st)
+                cov = index.wcov(terms, st | set(tokenize(index.slices[it.idx].heading)))
+                ent = any(e in sl for e in other_codes_ok) if task.entities else False
+                foreign = any(c.lower() not in other_codes_ok for c in _CODE.findall(s))
+                score = 2 * own + 0.5 * cov + (1.5 if ent else 0)
+                score -= 1.5 if foreign and not ent else 0
+                score += 0.3 if task.wants_number and _NUM.search(s) else 0
+                scored.append((score, cov, it.position, s, it))
+        if not scored:
+            return Finding(NOT_FOUND, [], True, self.name)
+        scored.sort(key=lambda x: (-x[0], x[2]))
+        best = scored[0]
+        if best[1] < 0.5 or best[0] < 1.0:
+            return Finding(NOT_FOUND, [], True, self.name)
+        picks = [best]
+        conflict = _detect_conflict(task, scored, index)
+        if conflict:
+            picks = [x for x in scored if x[3] in conflict["sentences"]][:3]
+        else:
+            covered = set(tokenize(best[3])) | set(task.entity_keys())
+            for cand in scored[1:6]:
+                gain = [
+                    t for t in task.key_terms if t in set(tokenize(cand[3])) and t not in covered
+                ]
+                if gain and cand[1] >= 0.3 and cand[4].idx != best[4].idx:
+                    picks.append(cand)
+                    covered |= set(tokenize(cand[3]))
+                    break
+            if task.wants_number and not _NUM.search(best[3]):
+                for cand in scored[1:6]:
+                    if _NUM.search(cand[3]) and cand[1] >= 0.5 and cand not in picks:
+                        picks.append(cand)
+                        break
+        # a fact found through an alias is preceded by the sentence that links the alias
+        for hop in task.hops:
+            if any(hop["to"] in p[3].lower() for p in picks):
+                for it in items:
+                    if index.slices[it.idx].id == hop["via_slice"] and all(
+                        p[3] != hop["sentence"] for p in picks
+                    ):
+                        picks.insert(0, (0.0, 1.0, it.position, hop["sentence"], it))
+                        break
+        parts = [f'"{p[3]}" [{p[4].eid}]' for p in picks]
+        text = " ".join(parts)
+        if conflict:
+            text = "Conflicting evidence: " + " vs ".join(parts)
+        return Finding(
+            text, list(dict.fromkeys(p[4].eid for p in picks)), False, self.name, conflict
+        )
+
+
+def _detect_conflict(task: Task, scored: list[Any], index: DocIndex) -> dict[str, Any] | None:
+    """Two strong sentences about the same entity with different numbers = contradiction."""
+    if not task.wants_number:
+        return None
+    qnums = _numbers(task.text)
+    strong = [
+        x
+        for x in scored
+        if x[1] >= 0.8
+        and (
+            not task.entities
+            or any(e in x[3].lower() for e in task.entity_keys() + list(task.aliases))
+        )
+    ]
+    by_sentence: dict[str, tuple[str, set[str], Evidence]] = {}
+    for x in strong:
+        nums = _numbers(x[3]) - qnums
+        key = _norm(x[3])
+        if nums and key not in by_sentence:  # compare statements, even within one slice
+            by_sentence[key] = (x[3], nums, x[4])
+    vals = list(by_sentence.values())
+
+    def words(text: str) -> set[str]:
+        return {t for t in tokenize(text) if not t.isdigit()}
+
+    for a in range(len(vals)):
+        for b in range(a + 1, len(vals)):
+            wa, wb = words(vals[a][0]), words(vals[b][0])
+            similar = len(wa & wb) / max(1, min(len(wa), len(wb))) >= 0.75
+            if similar and vals[a][1].isdisjoint(vals[b][1]):
+                return {
+                    "values": [sorted(vals[a][1]), sorted(vals[b][1])],
+                    "sentences": [vals[a][0], vals[b][0]],
+                    "eids": [vals[a][2].eid, vals[b][2].eid],
+                }
+    return None
+
+
+class LLMReasoner:
+    """Asks a language model to answer from the focused evidence, with [E#] citations."""
+
+    SYSTEM = (
+        "You answer questions about a document using ONLY the numbered evidence. Cite every fact "
+        "like [E2]. Answer in one or two short sentences. If the evidence does not answer the "
+        "question, reply exactly: NOT FOUND. If pieces of evidence disagree, give every value "
+        "with its citation."
+    )
+
+    def __init__(
+        self, client: Any, model: str, *, name: str | None = None, max_tokens: int = 160
+    ) -> None:
+        self.client, self.model, self.max_tokens = client, model, max_tokens
+        self.name = name or model
+
+    def reason(
+        self,
+        task: Task,
+        items: list[Evidence],
+        index: DocIndex,
+        memory: list[dict[str, Any]] | None = None,
+    ) -> Finding:
+        if not items:
+            return Finding(NOT_FOUND, [], True, self.name)
+        lines = []
+        for it in items:
+            s = index.slices[it.idx]
+            where = f"page {s.page}" if s.page else "no page"
+            lines.append(f"[{it.eid}] ({where}; {s.heading[:60] or 'untitled'}) {it.text}")
+        mem = ""
+        if memory:
+            facts = "\n".join(f"- {f['question']} -> {f['answer'][:200]}" for f in memory[-3:])
+            mem = f"<verified_memory>\n{facts}\n</verified_memory>\n"
+        user = (
+            f"{mem}<evidence>\n" + "\n".join(lines) + "\n</evidence>\n"
+            f"<question>{task.text}</question>"
+        )
+        msg = self.client.beta.messages.create(
+            model=self.model,
+            max_tokens=self.max_tokens,
+            system=self.SYSTEM,
+            messages=[{"role": "user", "content": user}],
+        )
+        text = "".join(getattr(b, "text", "") for b in getattr(msg, "content", [])).strip()
+        usage = getattr(msg, "usage", None)
+        valid = {it.eid for it in items}
+        cited = [e for e in dict.fromkeys(_CITE.findall(text)) if e in valid]
+        upper = text.upper()
+        not_found = (
+            upper.startswith("NOT FOUND") or ("NOT FOUND" in upper and not cited) or not text
+        )
+        return Finding(
+            NOT_FOUND if not_found else text,
+            [] if not_found else cited,
+            not_found,
+            self.name,
+            usage={
+                "input_tokens": int(getattr(usage, "input_tokens", 0) or 0),
+                "output_tokens": int(getattr(usage, "output_tokens", 0) or 0),
+            },
+        )
+
+
+# -- verification, coverage and positional passes (M5, M6) ----------------------------------------
+
+
+def verify(findings: list[Finding], items: dict[str, Evidence], index: DocIndex) -> dict[str, Any]:
+    """Every numeric or cited claim must be backed by the evidence it cites."""
+    claims = supported = 0
+    unsupported: list[str] = []
+    invalid: list[str] = []
+    for f in findings:
+        if f.not_found:
+            continue
+        for sentence in split_sentences(f.text.replace('" [', '"[')) or [f.text]:
+            cites = _CITE.findall(sentence) or (f.cited if len(f.cited) == 1 else [])
+            nums = _numbers(sentence)
+            if not nums and not cites:
+                continue
+            claims += 1
+            bad = [c for c in cites if c not in items]
+            invalid += bad
+            evidence = " ".join(index.slices[items[c].idx].text for c in cites if c in items)
+            ok = bool(cites) and not bad and all(n in _numbers(evidence) for n in nums)
+            if ok:
+                supported += 1
+            else:
+                unsupported.append(sentence[:200])
+    return {
+        "claims": claims,
+        "supported": supported,
+        "unsupported": unsupported,
+        "invalid_citations": sorted(set(invalid)),
+    }
+
+
+def coverage_table(
+    task: Task, cands: list[Cand], items: list[Evidence], finding: Finding, index: DocIndex
+) -> tuple[list[dict[str, Any]], float]:
+    cited_ids = {it.idx for it in items if it.eid in finding.cited}
+    cited_low = " ".join(index.lower[i] for i in cited_ids) + " " + finding.text.lower()
+    cited_set: set[str] = set().union(*(index.sets[i] for i in cited_ids)) if cited_ids else set()
+    cited_set |= set(tokenize(finding.text))
+    rows: list[dict[str, Any]] = []
+    for m in task.mandatory:
+        retrieved = any(_has(task, m, index.lower[c.idx], index.sets[c.idx]) for c in cands)
+        injected = any(
+            _has(task, m, it.text.lower(), set(tokenize(it.text)))
+            or _has(task, m, index.lower[it.idx], index.sets[it.idx])
+            for it in items
+        )
+        evaluated = (not finding.not_found) and _has(task, m, cited_low, cited_set)
+        status = (
+            "verified"
+            if evaluated
+            else "overlooked"
+            if injected
+            else "omitted"
+            if retrieved
+            else "missing"
+        )
+        rows.append(
+            {
+                "item": m,
+                "retrieved": retrieved,
+                "injected": injected,
+                "evaluated": evaluated,
+                "status": status,
+            }
+        )
+    ratio = sum(bool(r["evaluated"]) for r in rows) / len(rows) if rows else 1.0
+    return rows, round(ratio, 3)
+
+
+def _signature(f: Finding, items: dict[str, Evidence]) -> str:
+    if f.not_found:
+        return "NOT_FOUND"
+    slices = sorted({items[e].idx for e in f.cited if e in items})
+    return f"{sorted(_numbers(f.text))}|{slices}"
+
+
+# -- session memory (M3, M8) -----------------------------------------------------------------------
+
+
+class SessionMemory:
+    """Structured task state per session; only validated answers are written back."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        self.path = path
+        self.state: dict[str, Any] = {
+            "task": None,
+            "turns": 0,
+            "verified_facts": [],
+            "entities": [],
+            "pending": [],
+            "updated_at": None,
+        }
+        if path is not None and path.exists():
+            with contextlib.suppress(OSError, ValueError):
+                self.state = json.loads(path.read_text("utf-8"))
+
+    def rewrite(self, question: str) -> tuple[str, bool]:
+        """Complete a follow-up ("what about its renewal?") with the last verified entities."""
+        if entities_in(question) or not self.state["entities"]:
+            return question, False
+        content = [t for t in tokenize(question) if t not in _GENERIC]
+        if _PRONOUN.search(question) or len(content) <= 2:
+            return f"{question.rstrip(' ?')} for {self.state['entities'][0]}?", True
+        return question, False
+
+    def relevant(self, task: Task) -> list[dict[str, Any]]:
+        terms = set(task.terms)
+        return [f for f in self.state["verified_facts"] if terms & set(tokenize(f["question"]))][
+            -3:
+        ]
+
+    def write_back(self, result: dict[str, Any]) -> bool:
+        self.state["turns"] += 1
+        self.state["task"] = self.state["task"] or result["question"]
+        ok = (
+            result["status"] == "answered"
+            and not result["verification"]["unsupported"]
+            and all(s["coverage"] == 1.0 and s.get("stable", True) for s in result["subtasks"])
+        )
+        if ok:
+            ents = [e for s in result["subtasks"] for e in s["entities"]]
+            self.state["verified_facts"].append(
+                {
+                    "question": result["rewritten"],
+                    "answer": result["answer"],
+                    "evidence": [c["slice_id"] for c in result["citations"]],
+                    "entities": ents,
+                }
+            )
+            self.state["verified_facts"] = self.state["verified_facts"][-50:]
+            if ents:
+                self.state["entities"] = list(dict.fromkeys(ents))[:5]
+        else:
+            self.state["pending"] = (self.state["pending"] + [result["question"]])[-20:]
+        self.state["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        if self.path is not None:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_name(self.path.name + ".tmp")
+            tmp.write_text(json.dumps(self.state, indent=1), "utf-8")
+            os.replace(tmp, self.path)
+        return ok
+
+
+# -- the engine --------------------------------------------------------------------------------------
+
+
+class Engine:
+    """RM3-RAG++ over one ingested document."""
+
+    def __init__(
+        self,
+        index: DocIndex,
+        *,
+        llm: LLMReasoner | None = None,
+        options: Options | None = None,
+        profile: dict[str, Any] | None = None,
+    ) -> None:
+        self.index = index
+        self.extractive = ExtractiveReasoner()
+        self.llm = llm
+        self.opts = options or Options()
+        self.profile = profile or (U_PROFILE if llm else FLAT_PROFILE)
+
+    def _reasoner(self, task: Task) -> ExtractiveReasoner | LLMReasoner:
+        if self.llm is None:
+            return self.extractive
+        if self.opts.route == "hybrid" and task.wants_number and not task.hops:
+            return self.extractive
+        return self.llm
+
+    def ask(
+        self, question: str, *, memory: SessionMemory | None = None, passes: str | None = None
+    ) -> dict[str, Any]:
+        t_all = time.perf_counter()
+        timings: dict[str, float] = defaultdict(float)
+
+        def tick(name: str, t0: float) -> float:
+            now = time.perf_counter()
+            timings[name] += (now - t0) * 1000
+            return now
+
+        t = time.perf_counter()
+        rewritten, used_memory = (
+            memory.rewrite(question) if memory and self.opts.memory else (question, False)
+        )
+        parts = decompose(rewritten) if self.opts.decompose else [rewritten]
+        parts = parts or [rewritten]
+        t = tick("decompose", t)
+        counter = [0]
+        subtasks: list[dict[str, Any]] = []
+        all_items: dict[str, Evidence] = {}
+        findings: list[Finding] = []
+        for part in parts:
+            sub, finding, items = self._subtask(
+                part, counter, memory, passes or self.opts.passes, timings
+            )
+            subtasks.append(sub)
+            findings.append(finding)
+            all_items.update({it.eid: it for it in items})
+        t = time.perf_counter()
+        verification = verify(findings, all_items, self.index)
+        t = tick("verify", t)
+        answered = [f for f in findings if not f.not_found]
+        if not answered:
+            status, answer = "not_found", NOT_FOUND
+        else:
+            status = (
+                "conflict"
+                if any(f.conflict for f in findings)
+                else ("partial" if len(answered) < len(findings) else "answered")
+            )
+            if len(findings) == 1:
+                answer = findings[0].text
+            else:
+                answer = "\n".join(
+                    f"- {s['text']} {f.text}" for s, f in zip(subtasks, findings, strict=True)
+                )
+        cited = [e for f in findings for e in f.cited]
+        citations = []
+        for eid in dict.fromkeys(cited):
+            it = all_items[eid]
+            s = self.index.slices[it.idx]
+            citations.append(
+                {
+                    "eid": eid,
+                    "slice_id": s.id,
+                    "page": s.page,
+                    "heading": s.heading,
+                    "quote": it.text[:300],
+                }
+            )
+        result: dict[str, Any] = {
+            "question": question,
+            "rewritten": rewritten,
+            "answer": answer,
+            "status": status,
+            "subtasks": subtasks,
+            "citations": citations,
+            "verification": verification,
+            "context_tokens": sum(s["context_tokens"] for s in subtasks),
+            "models": sorted({s["model"] for s in subtasks}),
+            "memory": {"used": used_memory, "written": False},
+        }
+        if memory is not None and self.opts.memory:
+            t = time.perf_counter()
+            result["memory"]["written"] = memory.write_back(result)
+            tick("memory", t)
+        timings["total"] = (time.perf_counter() - t_all) * 1000
+        result["timings_ms"] = {k: round(v, 1) for k, v in timings.items()}
+        return result
+
+    def _subtask(
+        self,
+        text: str,
+        counter: list[int],
+        memory: SessionMemory | None,
+        passes: str,
+        timings: dict[str, float],
+    ) -> tuple[dict[str, Any], Finding, list[Evidence]]:
+        idx = self.index
+        t = time.perf_counter()
+        task = make_task(text, idx)
+        cands = retrieve(idx, task, self.opts.candidates)
+        timings["retrieve"] += (time.perf_counter() - t) * 1000
+        t = time.perf_counter()
+        hops = bridge(idx, task, cands) if self.opts.bridge else []
+        if hops:
+            known = {c.idx for c in hops}
+            cands = hops + [c for c in cands if c.idx not in known]
+        timings["bridge"] += (time.perf_counter() - t) * 1000
+        t = time.perf_counter()
+        items, meta = orchestrate(idx, task, cands, self.opts, self.profile, counter)
+        timings["orchestrate"] += (time.perf_counter() - t) * 1000
+        reasoner = self._reasoner(task)
+        mem = memory.relevant(task) if memory and self.opts.memory else None
+        t = time.perf_counter()
+        finding = reasoner.reason(task, items, idx, mem)
+        if finding.not_found and self.llm is not None and reasoner is self.extractive:
+            finding = self.llm.reason(task, items, idx, mem)  # route up to the LLM
+        timings["reason"] += (time.perf_counter() - t) * 1000
+        table, cov = coverage_table(task, cands, items, finding, idx)
+        depth = 0
+        actions: list[str] = []
+        t = time.perf_counter()
+        # M5: recursive feedback until every mandatory item is evaluated (bounded).
+        while (
+            self.opts.coverage_loop
+            and cov < 1.0
+            and depth < self.opts.max_depth
+            and not finding.not_found
+        ):
+            depth += 1
+            gaps = {r["status"]: r["item"] for r in table if r["status"] != "verified"}
+            extra: list[Evidence] = []
+            if "omitted" in gaps or "missing" in gaps:
+                item = gaps.get("omitted") or gaps["missing"]
+                pool = (
+                    cands
+                    if "omitted" in gaps
+                    else retrieve(idx, make_task(f"{item} {' '.join(task.entities)}", idx), 20)
+                )
+                for c in pool:
+                    if _has(task, item, idx.lower[c.idx], idx.sets[c.idx]) and all(
+                        it.idx != c.idx for it in items
+                    ):
+                        counter[0] += 1
+                        text_c, ratio = (
+                            _compress(idx, task, c.idx)
+                            if self.opts.compress
+                            else (idx.slices[c.idx].text, 1.0)
+                        )
+                        extra.append(
+                            Evidence(
+                                f"E{counter[0]}",
+                                c.idx,
+                                text_c,
+                                c.R,
+                                "recursive",
+                                len(items),
+                                kept_ratio=ratio,
+                            )
+                        )
+                        break
+                actions.append(
+                    f"recursive retrieval for '{item}'" if extra else f"no evidence for '{item}'"
+                )
+            targeted = [
+                it
+                for it in items
+                if any(
+                    _has(task, r["item"], it.text.lower(), set(tokenize(it.text)))
+                    for r in table
+                    if r["status"] == "overlooked"
+                )
+            ]
+            focus = targeted + extra
+            if not focus:
+                break
+            if targeted:
+                actions.append("targeted pass on overlooked evidence")
+            items = items + extra
+            again = reasoner.reason(task, focus, idx, mem)
+            if not again.not_found and set(again.cited) - set(finding.cited):
+                finding = Finding(
+                    f"{finding.text} {again.text}",
+                    list(dict.fromkeys(finding.cited + again.cited)),
+                    False,
+                    finding.model,
+                    finding.conflict or again.conflict,
+                    {
+                        k: finding.usage.get(k, 0) + again.usage.get(k, 0)
+                        for k in set(finding.usage) | set(again.usage)
+                    },
+                )
+            new_table, new_cov = coverage_table(task, cands, items, finding, idx)
+            if new_cov <= cov:
+                table, cov = new_table, new_cov
+                break
+            table, cov = new_table, new_cov
+        timings["coverage_loop"] += (time.perf_counter() - t) * 1000
+        # Conflicts the reasoner did not report are added by the system (LLM answers).
+        if not finding.not_found and finding.conflict is None and task.wants_number:
+            pseudo = []
+            for it in items:
+                if task.has_entity(idx.lower[it.idx]):
+                    for s in split_sentences(it.text):
+                        cov_s = idx.wcov(
+                            task.key_terms or task.terms,
+                            set(tokenize(s)) | set(tokenize(idx.slices[it.idx].heading)),
+                        )
+                        pseudo.append((0.0, cov_s, it.position, s, it))
+            conflict = _detect_conflict(task, pseudo, idx)
+            if conflict:
+                missing = [v for v in conflict["values"] if not set(v) & _numbers(finding.text)]
+                finding.conflict = conflict
+                if missing:
+                    finding.text += (
+                        " Note: the document also states "
+                        + " and ".join(
+                            f'"{s}" [{e}]'
+                            for s, e, v in zip(
+                                conflict["sentences"],
+                                conflict["eids"],
+                                conflict["values"],
+                                strict=True,
+                            )
+                            if not set(v) & _numbers(finding.text)
+                        )
+                        + "."
+                    )
+                    finding.cited = list(dict.fromkeys(finding.cited + conflict["eids"]))
+        # M6: multi-pass positional verification.
+        stability: dict[str, Any] | None = None
+        risky = finding.conflict is not None or cov < 1.0 or bool(task.hops)
+        if passes == "always" or (passes == "auto" and risky and not finding.not_found):
+            t = time.perf_counter()
+            by_eid = {it.eid: it for it in items}
+            orders = {
+                "relevance": sorted(items, key=lambda e: (-e.R, e.idx)),
+                "reversed": list(reversed(items)),
+            }
+            sigs = {"paco": _signature(finding, by_eid)}
+            for name, order in orders.items():
+                sigs[name] = _signature(reasoner.reason(task, order, idx, mem), by_eid)
+            agree = sum(v == sigs["paco"] for v in sigs.values()) / len(sigs)
+            stability = {"signatures": sigs, "agreement": round(agree, 3), "stable": agree == 1.0}
+            timings["positional_passes"] += (time.perf_counter() - t) * 1000
+        sub = {
+            "text": text,
+            "entities": task.entities,
+            "mandatory": task.mandatory,
+            "model": finding.model,
+            "finding": finding.text,
+            "not_found": finding.not_found,
+            "conflict": finding.conflict,
+            "coverage": cov,
+            "coverage_table": table,
+            "recursion_depth": depth,
+            "recursion_actions": actions,
+            "hops": task.hops,
+            "stability": stability,
+            "stable": stability["stable"] if stability else True,
+            "orchestration": meta,
+            "usage": finding.usage,
+            "context_tokens": sum(_tokens_est(it.text) for it in items),
+            "evidence": [
+                {
+                    "eid": it.eid,
+                    "slice_id": idx.slices[it.idx].id,
+                    "page": idx.slices[it.idx].page,
+                    "heading": idx.slices[it.idx].heading,
+                    "score": it.R,
+                    "position": it.position,
+                    "via": it.via,
+                    "dependency_of": it.dependency_of,
+                    "kept_ratio": it.kept_ratio,
+                    "text": it.text,
+                }
+                for it in items
+            ],
+            "trace": {
+                "candidates": [idx.slices[c.idx].id for c in cands[: self.opts.candidates]],
+                "context": [idx.slices[it.idx].id for it in items],
+            },
+        }
+        return sub, finding, items
+
+
+# -- LLM factory -------------------------------------------------------------------------------------
+
+
+def make_llm(
+    kind: str,
+    *,
+    model: str | None = None,
+    model_path: str | None = None,
+    base_url: str | None = None,
+    n_ctx: int = 4096,
+) -> LLMReasoner | None:
+    """``none`` | ``local`` (llama.cpp GGUF) | ``ollama`` | ``openai`` | ``anthropic``."""
+    if kind in ("", "none", None):
+        return None
+    if kind == "local":
+        from longdoc.local import LlamaCppClient
+
+        path = model_path or os.environ.get("RM3_MODEL_PATH") or DEFAULT_MODEL_PATH
+        client = LlamaCppClient(path, n_ctx=n_ctx)
+        return LLMReasoner(client, "local", name=client.model_name)
+    if kind == "ollama":
+        from longdoc.openai_client import OpenAIClient
+
+        url = base_url or os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434") + "/v1"
+        name = model or os.environ.get("RM3_OLLAMA_MODEL", "phi3.5")
+        return LLMReasoner(
+            OpenAIClient(api_key="ollama", base_url=url), name, name=f"ollama:{name}"
+        )
+    if kind in ("openai", "anthropic"):
+        from longdoc.providers import make_client
+
+        if not model:
+            raise SystemExit(f"--llm {kind} needs --model")
+        return LLMReasoner(
+            make_client(kind, base_url=base_url) if kind == "openai" else make_client(kind),
+            model,
+            name=f"{kind}:{model}",
+        )
+    raise SystemExit(f"unknown --llm {kind!r}")
+
+
+# -- storage -----------------------------------------------------------------------------------------
+
+_SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+class Store:
+    """Ingested documents, learned positional profiles and session memory on disk."""
+
+    def __init__(self, root: str | os.PathLike[str]) -> None:
+        self.root = Path(root)
+        (self.root / "docs").mkdir(parents=True, exist_ok=True)
+        self._cache: dict[str, DocIndex] = {}
+        self._lock = threading.Lock()
+
+    def ingest_bytes(self, data: bytes, name: str) -> DocIndex:
+        doc_id = hashlib.sha256(data).hexdigest()[:12]
+        if (cached := self.get(doc_id)) is not None:
+            return cached
+        document = load_bytes(data, filename=name)
+        index = DocIndex.build(doc_id, Path(name).name, document)
+        path = self.root / "docs" / f"{doc_id}.json"
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(index.to_json()), "utf-8")
+        os.replace(tmp, path)
+        with self._lock:
+            self._cache[doc_id] = index
+        return index
+
+    def ingest_file(self, path: str | os.PathLike[str]) -> DocIndex:
+        return self.ingest_bytes(Path(path).read_bytes(), str(path))
+
+    def get(self, doc_id: str) -> DocIndex | None:
+        if not _SAFE_ID.match(doc_id):
+            return None
+        with self._lock:
+            if doc_id in self._cache:
+                return self._cache[doc_id]
+        path = self.root / "docs" / f"{doc_id}.json"
+        if not path.exists():
+            return None
+        index = DocIndex.from_json(json.loads(path.read_text("utf-8")))
+        with self._lock:
+            self._cache[doc_id] = index
+        return index
+
+    def list(self) -> list[dict[str, Any]]:
+        out = []
+        for p in sorted((self.root / "docs").glob("*.json")):
+            with contextlib.suppress(OSError, ValueError, KeyError):
+                data = json.loads(p.read_text("utf-8"))
+                out.append({"doc_id": data["doc_id"], **data.get("meta", {})})
+        return out
+
+    def memory(self, namespace: str, doc_id: str, session: str) -> SessionMemory:
+        if not (_SAFE_ID.match(namespace) and _SAFE_ID.match(doc_id) and _SAFE_ID.match(session)):
+            raise ValueError("invalid session id")
+        return SessionMemory(self.root / "sessions" / namespace / doc_id / f"{session}.json")
+
+    def profile(self, model_name: str) -> dict[str, Any] | None:
+        path = self.root / "profiles" / (re.sub(r"[^A-Za-z0-9_.-]", "_", model_name) + ".json")
+        if path.exists():
+            with contextlib.suppress(OSError, ValueError):
+                return dict(json.loads(path.read_text("utf-8")))
+        return None
+
+    def save_profile(self, model_name: str, profile: dict[str, Any]) -> Path:
+        path = self.root / "profiles" / (re.sub(r"[^A-Za-z0-9_.-]", "_", model_name) + ".json")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(profile, indent=1), "utf-8")
+        return path
+
+
+# -- traditional RAG baseline ------------------------------------------------------------------------
+
+
+def baseline_ask(qa: Any, question: str) -> dict[str, Any]:
+    """Traditional parent-child RAG from the longdoc library (same reasoner type)."""
+    t0 = time.perf_counter()
+    answer = qa.ask(question)
+    ms = (time.perf_counter() - t0) * 1000
+    return {
+        "answer": answer.text,
+        "latency_ms": round(ms, 1),
+        "context_tokens": sum(_tokens_est(p.text) for p in answer.context),
+        "citations": [
+            {"heading": p.heading, "pages": p.page_label, "text": p.text} for p in answer.citations
+        ],
+        "model": answer.model,
+    }
+
+
+def make_baseline(index: DocIndex, llm: LLMReasoner | None) -> Any:
+    from longdoc import DocumentQA, QAConfig
+    from longdoc.extractive import ExtractiveClient
+
+    if llm is None:
+        return DocumentQA(
+            index.document(), client=ExtractiveClient(), config=QAConfig(fallbacks=None)
+        )
+    # four parent sections, capped so the prompt fits a small local model's window
+    config = QAConfig(
+        model=llm.model,
+        fallbacks=None,
+        max_tokens=llm.max_tokens,
+        max_parents=4,
+        max_context_chars=6_000,
+    )
+    return DocumentQA(index.document(), client=llm.client, config=config)
+
+
+# -- benchmark: accuracy, latency, positional robustness, failure diagnosis -------------------------
+
+_NAMES = [
+    "Kestrel",
+    "Osprey",
+    "Heron",
+    "Falcon",
+    "Condor",
+    "Harrier",
+    "Merlin",
+    "Plover",
+    "Avocet",
+    "Egret",
+    "Ibis",
+    "Petrel",
+    "Puffin",
+    "Tern",
+    "Wren",
+    "Finch",
+    "Lark",
+    "Swift",
+    "Robin",
+    "Crane",
+    "Curlew",
+    "Dunlin",
+    "Gannet",
+    "Jay",
+    "Kite",
+    "Linnet",
+    "Martin",
+    "Oriole",
+    "Pipit",
+    "Raven",
+    "Shrike",
+    "Teal",
+    "Vireo",
+    "Warbler",
+]
+_ATTRS = [
+    (
+        "notice period",
+        "The notice period for Service {e} is {v} days.",
+        "What is the notice period for Service {e}?",
+        "{v} days",
+    ),
+    (
+        "liability cap",
+        "The liability cap for Service {e} is {v} million dollars.",
+        "What is the liability cap for Service {e}?",
+        "{v} million",
+    ),
+    (
+        "retention",
+        "Records for Service {e} are retained for {v} months.",
+        "How long are records for Service {e} retained?",
+        "{v} months",
+    ),
+    (
+        "audit",
+        "Service {e} is audited once every {v} months.",
+        "How often is Service {e} audited?",
+        "{v} months",
+    ),
+    (
+        "response time",
+        "Support for Service {e} must respond within {v} hours.",
+        "How quickly must support for Service {e} respond?",
+        "{v} hours",
+    ),
+]
+
+
+@dataclass
+class Case:
+    kind: str
+    question: str
+    expect: list[list[str]]
+    depth: float | None = None
+    gold: list[str] = field(default_factory=list)
+    setup: str | None = None  # a question asked first in the same session (memory test)
+
+
+def _plant(
+    pages: list[tuple[int | None, str]], facts: list[tuple[float, str]]
+) -> list[tuple[int | None, str]]:
+    """Insert each fact as its own paragraph at the given relative depth of the document."""
+    texts = [t for _, t in pages]
+    total = sum(len(t) for t in texts) or 1
+    inserts: dict[int, list[tuple[int, str]]] = defaultdict(list)
+    for depth, fact in facts:
+        target = depth * total
+        acc = 0
+        for pi, t in enumerate(texts):
+            if acc + len(t) >= target or pi == len(texts) - 1:
+                off = max(0, min(len(t), int(target - acc)))
+                nl = t.find("\n", off)
+                inserts[pi].append((len(t) if nl < 0 else nl, fact))
+                break
+            acc += len(t)
+    out = []
+    for pi, (num, t) in enumerate(pages):
+        for off, fact in sorted(inserts.get(pi, []), key=lambda x: -x[0]):
+            t = f"{t[:off]}\n\n{fact}\n\n{t[off:]}"
+        out.append((num, t))
+    return out
+
+
+def make_suite(
+    pages: list[tuple[int | None, str]], seed: int
+) -> tuple[list[tuple[int | None, str]], list[Case]]:
+    """Plant needles, distractors, multi-hop chains, a contradiction and a follow-up pair."""
+    rng = random.Random(seed)
+    names = rng.sample(_NAMES, len(_NAMES))
+    used: set[str] = set()
+
+    def entity() -> str:
+        while True:
+            e = f"{names[len(used) % len(names)]}-{rng.randint(100, 999)}"
+            if e not in used:
+                used.add(e)
+                return e
+
+    def twin(e: str) -> str:  # a confusable distractor: same name, different number
+        base = e.split("-")[0]
+        while True:
+            t = f"{base}-{rng.randint(100, 999)}"
+            if t != e and t not in used:
+                used.add(t)
+                return t
+
+    facts: list[tuple[float, str]] = []
+    cases: list[Case] = []
+
+    def distract(e: str, attr: tuple[str, str, str, str], n: int = 3) -> None:
+        for _ in range(n):
+            facts.append((rng.random(), attr[1].format(e=twin(e), v=rng.randint(11, 97))))
+
+    for depth in [round(0.1 * i, 1) for i in range(11)]:  # single needles across the document
+        e, attr, v = entity(), rng.choice(_ATTRS), rng.randint(11, 97)
+        fact = attr[1].format(e=e, v=v)
+        facts.append((depth, fact))
+        distract(e, attr)
+        cases.append(Case("single", attr[2].format(e=e), [[attr[3].format(v=v)]], depth, [fact]))
+    for d1, d2 in ((0.15, 0.85), (0.45, 0.55)):  # two needles in one question
+        e1, e2 = entity(), entity()
+        a1, a2 = rng.sample(_ATTRS, 2)
+        v1, v2 = rng.randint(11, 97), rng.randint(11, 97)
+        f1, f2 = a1[1].format(e=e1, v=v1), a2[1].format(e=e2, v=v2)
+        facts += [(d1, f1), (d2, f2)]
+        distract(e1, a1, 2)
+        distract(e2, a2, 2)
+        q = f"{a1[2].format(e=e1).rstrip('?')} and {a2[2].format(e=e2)[0].lower()}{a2[2].format(e=e2)[1:]}"
+        cases.append(
+            Case("multi_needle", q, [[a1[3].format(v=v1)], [a2[3].format(v=v2)]], None, [f1, f2])
+        )
+    for d1, d2 in ((0.2, 0.7), (0.65, 0.3)):  # multi-hop: project -> internal code -> budget
+        e, code, v = entity(), f"VX-{rng.randint(1000, 9999)}", rng.randint(11, 97)
+        f1 = f"Project {e} is managed under the internal code {code}."
+        f2 = f"The approved budget for code {code} is {v} million dollars."
+        facts += [(d1, f1), (d2, f2)]
+        for _ in range(3):
+            facts.append(
+                (
+                    rng.random(),
+                    f"Project {twin(e)} is managed under the internal code "
+                    f"VX-{rng.randint(1000, 9999)}.",
+                )
+            )
+            facts.append(
+                (
+                    rng.random(),
+                    f"The approved budget for code VX-{rng.randint(1000, 9999)} is "
+                    f"{rng.randint(11, 97)} million dollars.",
+                )
+            )
+        cases.append(
+            Case(
+                "multi_hop",
+                f"What is the approved budget for Project {e}?",
+                [[f"{v} million"]],
+                None,
+                [f1, f2],
+            )
+        )
+    e, v1, v2 = entity(), rng.randint(11, 50), rng.randint(51, 97)  # contradiction
+    f1 = f"The notice period for Service {e} is {v1} days."
+    f2 = f"Under the latest amendment, the notice period for Service {e} is {v2} days."
+    facts += [(0.25, f1), (0.75, f2)]
+    cases.append(
+        Case(
+            "contradiction",
+            f"What is the notice period for Service {e}?",
+            [[f"{v1} days"], [f"{v2} days"]],
+            None,
+            [f1, f2],
+        )
+    )
+    ghost = entity()  # unanswerable, with confusable twins present
+    distract(ghost, _ATTRS[0], 3)
+    cases.append(
+        Case("unanswerable", f"What is the notice period for Service {ghost}?", [], None, [])
+    )
+    e, vn, vc = entity(), rng.randint(11, 97), rng.randint(11, 97)  # follow-up resolved from memory
+    fn = _ATTRS[0][1].format(e=e, v=vn)
+    fc = _ATTRS[1][1].format(e=e, v=vc)
+    facts += [(0.35, fn), (0.6, fc)]
+    cases.append(
+        Case(
+            "followup",
+            "And what is its liability cap?",
+            [[f"{vc} million"]],
+            None,
+            [fc],
+            setup=_ATTRS[0][2].format(e=e),
+        )
+    )
+    return _plant(pages, facts), cases
+
+
+def _abstained(text: str) -> bool:
+    u = text.upper()
+    return "NOT FOUND" in u or "DOES NOT CONTAIN" in u or text.strip() == BASELINE_NOT_FOUND
+
+
+def _match(pattern: str, text: str) -> bool:
+    """An expected answer: a regular expression (as in questions.json) or plain text."""
+    try:
+        if re.search(pattern, text, re.I):
+            return True
+    except re.error:
+        pass
+    return _norm(pattern) in _norm(text)
+
+
+def _correct(answer: str, case: Case) -> bool:
+    if case.kind == "unanswerable":
+        return _abstained(answer)
+    if _abstained(answer) and not any(_match(a, answer) for alts in case.expect for a in alts):
+        return False
+    return all(any(_match(a, answer) for a in alts) for alts in case.expect)
+
+
+def diagnose(result: dict[str, Any], case: Case, index: DocIndex) -> str | None:
+    """Lost-in-the-Middle detection: classify why an RM3 answer was wrong."""
+    if _correct(result["answer"], case) or not case.gold:
+        return None
+    gold_ids = {s.id for s in index.slices for g in case.gold if _norm(g)[:50] in _norm(s.text)}
+    cands = {c for s in result["subtasks"] for c in s["trace"]["candidates"]}
+    context = {c for s in result["subtasks"] for c in s["trace"]["context"]}
+    if not gold_ids & cands:
+        return (
+            "dependency_failure"
+            if case.kind == "multi_hop"
+            and len(gold_ids & cands) < len(gold_ids)
+            and gold_ids & cands
+            else "retrieval_failure"
+        )
+    if case.kind == "multi_hop" and not gold_ids <= cands:
+        return "dependency_failure"
+    if not gold_ids & context:
+        return "context_omission"
+    kept = " ".join(e["text"] for s in result["subtasks"] for e in s["evidence"])
+    if not any(_match(a, kept) for alts in case.expect for a in alts):
+        return "compression_failure"
+    if any(s.get("stability") and not s["stability"]["stable"] for s in result["subtasks"]):
+        return "positional_failure"
+    finding_text = " ".join(s["finding"] for s in result["subtasks"])
+    if all(any(_match(a, finding_text) for a in alts) for alts in case.expect):
+        return "aggregation_failure"
+    return "reasoning_failure"
+
+
+def calibrate_positions(
+    engine: Engine, cases: list[Case], n_items: int = 10, progress: Callable[[str], None] = print
+) -> dict[str, Any]:
+    """Learn the model's positional curve (prompt-position study).
+
+    For each question the gold slice is placed at the start, middle or end of a context of
+    near-duplicate distractor slices (the Lost-in-the-Middle setup).
+    """
+    idx = engine.index
+    reasoner = engine.llm or engine.extractive
+    slots = [0, (n_items - 1) // 2, n_items - 1]
+    hits = dict.fromkeys(slots, 0)
+    total = 0
+    for case in [c for c in cases if c.kind == "single"]:
+        gold = [i for i, s in enumerate(idx.slices) if _norm(case.gold[0])[:50] in _norm(s.text)]
+        if not gold:
+            continue
+        task = make_task(case.question, idx)
+        pool = [i for i, _ in idx.search(task.key_terms, 60) if i not in gold][: n_items - 1]
+        if len(pool) < n_items - 1:
+            continue
+        total += 1
+        for slot in slots:
+            order = [*pool[:slot], gold[0], *pool[slot:]]
+            items = [
+                Evidence(f"E{k + 1}", i, idx.slices[i].text, 1.0, "calibration", k)
+                for k, i in enumerate(order)
+            ]
+            f = reasoner.reason(task, items, idx)
+            hits[slot] += _correct(f.text, case)
+        progress(f"  calibration {total}: " + " ".join(f"slot{s}={hits[s]}" for s in slots))
+    acc = [hits[s] / total if total else 0.0 for s in slots]
+    top = max(acc) or 1.0
+    return {
+        "name": f"learned:{getattr(reasoner, 'name', 'model')}",
+        "slots": slots,
+        "n_items": n_items,
+        "questions": total,
+        "accuracy": [round(a, 3) for a in acc],
+        "curve": [round(max(0.05, a / top), 3) for a in acc],
+        "variation_pp": round((max(acc) - min(acc)) * 100, 1) if total else None,
+        "source": "bench --calibrate",
+    }
+
+
+def run_bench(
+    document: Document,
+    *,
+    name: str = "document",
+    seeds: int = 3,
+    llm: LLMReasoner | None = None,
+    systems: Sequence[str] = ("traditional", "fine_slicing", "rm3"),
+    calibrate: bool = False,
+    qa_file: str | None = None,
+    profile: dict[str, Any] | None = None,
+    progress: Callable[[str], None] = print,
+) -> dict[str, Any]:
+    """Plant known facts into the real document and measure every system on them."""
+    base_pages = [(p.number, p.text) for p in document.pages]
+    rows: dict[str, list[dict[str, Any]]] = {s: [] for s in systems}
+    ingest: dict[str, list[float]] = {s: [] for s in systems}
+    calibration = None
+    for seed in range(seeds):
+        pages, cases = make_suite(base_pages, seed)
+        planted = Document.from_pages([t for _, t in pages], source=name)
+        t0 = time.perf_counter()
+        index = DocIndex.build(f"bench{seed}", name, planted)
+        rm3_ingest = (time.perf_counter() - t0) * 1000
+        for system in systems:
+            progress(f"seed {seed + 1}/{seeds}: {system}")
+            if system == "traditional":
+                t0 = time.perf_counter()
+                qa = make_baseline(index, llm)
+                ingest[system].append((time.perf_counter() - t0) * 1000)
+                for case in cases:
+                    if case.setup:
+                        baseline_ask(qa, case.setup)
+                    r = baseline_ask(qa, case.question)
+                    ok = _correct(r["answer"], case)
+                    gold_hit = [
+                        any(_norm(g)[:50] in _norm(c["text"]) for g in case.gold)
+                        for c in r["citations"]
+                    ]
+                    rows[system].append(
+                        {
+                            "seed": seed,
+                            "kind": case.kind,
+                            "depth": case.depth,
+                            "correct": ok,
+                            "latency_ms": r["latency_ms"],
+                            "context_tokens": r["context_tokens"],
+                            "cited": len(gold_hit),
+                            "cited_gold": sum(gold_hit),
+                            "answer": r["answer"][:300],
+                            "answer_words": _words(r["answer"]),
+                            "question": case.question,
+                        }
+                    )
+                continue
+            ingest[system].append(rm3_ingest)
+            opts = Options() if system == "rm3" else Options.fine_slicing()
+            if system == "rm3" and llm is None:
+                opts.passes = "always"
+            engine = Engine(
+                index, llm=llm, options=opts, profile=profile if system == "rm3" else None
+            )
+            if system == "rm3" and calibrate and llm is not None and calibration is None:
+                progress("  learning the model's positional curve (prompt-position study)")
+                calibration = calibrate_positions(engine, cases, progress=progress)
+                engine.profile = calibration
+            for case in cases:
+                memory = SessionMemory() if case.setup else None
+                if case.setup:
+                    engine.ask(case.setup, memory=memory)
+                r = engine.ask(case.question, memory=memory)
+                ok = _correct(r["answer"], case)
+                gold_ids = {
+                    s.id for s in index.slices for g in case.gold if _norm(g)[:50] in _norm(s.text)
+                }
+                cited = [c["slice_id"] for c in r["citations"]]
+                answered = [s for s in r["subtasks"] if not s["not_found"]]
+                rows[system].append(
+                    {
+                        "seed": seed,
+                        "kind": case.kind,
+                        "depth": case.depth,
+                        "correct": ok,
+                        "latency_ms": r["timings_ms"]["total"],
+                        "context_tokens": r["context_tokens"],
+                        "cited": len(cited),
+                        "cited_gold": sum(c in gold_ids for c in cited),
+                        "coverage": statistics.fmean(s["coverage"] for s in answered)
+                        if answered
+                        else None,
+                        "claims": r["verification"]["claims"],
+                        "unsupported": len(r["verification"]["unsupported"]),
+                        "conflict_flagged": r["status"] == "conflict",
+                        "stable": all(s["stable"] for s in r["subtasks"]),
+                        "max_depth": max(s["recursion_depth"] for s in r["subtasks"]),
+                        "memory_used": r["memory"]["used"],
+                        "failure": diagnose(r, case, index),
+                        "answer": r["answer"][:300],
+                        "answer_words": _words(r["answer"]),
+                        "question": case.question,
+                        "timings": r["timings_ms"],
+                    }
+                )
+    report: dict[str, Any] = {
+        "document": name,
+        "pages": len(base_pages),
+        "seeds": seeds,
+        "reasoner": llm.name if llm else "extractive",
+        "systems": {s: summarize(rows[s], ingest[s]) for s in systems},
+        "positional_calibration": calibration,
+        "rows": rows,
+    }
+    if "rm3" in systems:
+        report["acceptance"] = acceptance(report["systems"]["rm3"], calibration)
+    if qa_file:
+        report["gold_qa"] = run_gold_qa(document, name, qa_file, llm, systems, profile, progress)
+    return report
+
+
+def summarize(rows: list[dict[str, Any]], ingest_ms: list[float]) -> dict[str, Any]:
+    def acc(sel: list[dict[str, Any]]) -> dict[str, Any]:
+        k = sum(r["correct"] for r in sel)
+        return {
+            "correct": k,
+            "n": len(sel),
+            "accuracy": round(k / len(sel), 3) if sel else None,
+            "ci95": _wilson(k, len(sel)),
+        }
+
+    kinds = sorted({r["kind"] for r in rows})
+    singles = [r for r in rows if r["kind"] == "single"]
+    depths = sorted({r["depth"] for r in singles})
+    by_depth = {str(d): acc([r for r in singles if r["depth"] == d])["accuracy"] for d in depths}
+    vals = [v for v in by_depth.values() if v is not None]
+    lat = [r["latency_ms"] for r in rows]
+    out: dict[str, Any] = {
+        "overall": acc(rows),
+        "by_kind": {k: acc([r for r in rows if r["kind"] == k]) for k in kinds},
+        "by_depth": by_depth,
+        "depth_variation_pp": round((max(vals) - min(vals)) * 100, 1) if vals else None,
+        "middle_accuracy": acc(
+            [r for r in singles if r["depth"] is not None and 0.3 <= r["depth"] <= 0.7]
+        ),
+        "latency_ms": {
+            "mean": round(statistics.fmean(lat), 1) if lat else None,
+            "p50": _pct(lat, 0.5),
+            "p95": _pct(lat, 0.95),
+            "p99": _pct(lat, 0.99),
+            "max": _pct(lat, 1.0),
+        },
+        "ingest_ms": round(statistics.fmean(ingest_ms), 1) if ingest_ms else None,
+        "answer_words_mean": round(statistics.fmean(r.get("answer_words", 0) for r in rows), 1)
+        if rows
+        else None,
+        "context_tokens_mean": round(statistics.fmean(r["context_tokens"] for r in rows), 1)
+        if rows
+        else None,
+    }
+    cited = sum(r["cited"] for r in rows if r["kind"] != "unanswerable")
+    out["citation_precision"] = (
+        round(sum(r["cited_gold"] for r in rows if r["kind"] != "unanswerable") / cited, 3)
+        if cited
+        else None
+    )
+    if rows and "coverage" in rows[0]:
+        covs = [
+            r["coverage"] for r in rows if r["coverage"] is not None and r["kind"] != "unanswerable"
+        ]
+        claims = sum(r["claims"] for r in rows)
+        contra = [r for r in rows if r["kind"] == "contradiction"]
+        out.update(
+            mandatory_coverage=round(statistics.fmean(covs), 3) if covs else None,
+            unsupported_claim_rate=round(sum(r["unsupported"] for r in rows) / claims, 4)
+            if claims
+            else 0.0,
+            conflict_detection=acc([{**r, "correct": r["conflict_flagged"]} for r in contra])
+            if contra
+            else None,
+            positional_stability=round(sum(r["stable"] for r in rows) / len(rows), 3),
+            recursion_terminated=all(r["max_depth"] <= Options().max_depth for r in rows),
+            failures=dict(Counter(r["failure"] for r in rows if r["failure"])),
+        )
+    return out
+
+
+def acceptance(s: dict[str, Any], calibration: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The RM3-RAG++ acceptance criteria, measured where this benchmark can measure them."""
+
+    def row(kpi: str, target: str, value: Any, ok: bool | None, note: str = "") -> dict[str, Any]:
+        return {
+            "kpi": kpi,
+            "target": target,
+            "measured": value,
+            "status": "n/a" if ok is None else ("PASS" if ok else "FAIL"),
+            "note": note,
+        }
+
+    k = s["by_kind"]
+    prompt_var = calibration["variation_pp"] if calibration else None
+    return [
+        row(
+            "Mandatory evidence coverage",
+            "100%",
+            s.get("mandatory_coverage"),
+            None if s.get("mandatory_coverage") is None else s["mandatory_coverage"] >= 0.999,
+        ),
+        row(
+            "Positional accuracy variation (document depth)",
+            "<= 5 pp",
+            s["depth_variation_pp"],
+            None if s["depth_variation_pp"] is None else s["depth_variation_pp"] <= 5,
+        ),
+        row(
+            "Positional accuracy variation (prompt position)",
+            "<= 5 pp",
+            prompt_var,
+            None if prompt_var is None else prompt_var <= 5,
+            "needs --llm and --calibrate",
+        ),
+        row(
+            "Middle-position accuracy",
+            ">= 95%",
+            s["middle_accuracy"]["accuracy"],
+            None
+            if s["middle_accuracy"]["accuracy"] is None
+            else s["middle_accuracy"]["accuracy"] >= 0.95,
+        ),
+        row(
+            "Memory recall (follow-up questions)",
+            ">= 95%",
+            k.get("followup", {}).get("accuracy"),
+            None if "followup" not in k else k["followup"]["accuracy"] >= 0.95,
+        ),
+        row(
+            "Dependency resolution (multi-hop)",
+            ">= 95%",
+            k.get("multi_hop", {}).get("accuracy"),
+            None if "multi_hop" not in k else k["multi_hop"]["accuracy"] >= 0.95,
+        ),
+        row(
+            "Unsupported-claim rate",
+            "<= 1%",
+            s.get("unsupported_claim_rate"),
+            None
+            if s.get("unsupported_claim_rate") is None
+            else s["unsupported_claim_rate"] <= 0.01,
+        ),
+        row(
+            "Citation precision",
+            ">= 98%",
+            s["citation_precision"],
+            None if s["citation_precision"] is None else s["citation_precision"] >= 0.98,
+        ),
+        row(
+            "Recursive termination",
+            "100%",
+            s.get("recursion_terminated"),
+            s.get("recursion_terminated"),
+        ),
+        row(
+            "Cross-tenant memory leakage",
+            "0",
+            "structural",
+            None,
+            "sessions are stored per token namespace; see tests",
+        ),
+    ]
+
+
+def run_gold_qa(
+    document: Document,
+    name: str,
+    qa_file: str,
+    llm: LLMReasoner | None,
+    systems: Sequence[str],
+    profile: dict[str, Any] | None,
+    progress: Callable[[str], None],
+) -> dict[str, Any]:
+    """Accuracy on your own questions: [{"question": ..., "expect": ["..."] or [["a","b"],...]}]."""
+    items = json.loads(Path(qa_file).read_text("utf-8"))
+    index = DocIndex.build("gold", name, document)
+    cases = []
+    for it in items:
+        exp = it.get("expect", [])
+        exp = [e if isinstance(e, list) else [e] for e in exp]
+        cases.append(
+            Case("unanswerable" if it.get("unanswerable") else "gold", it["question"], exp)
+        )
+    out = {}
+    for system in systems:
+        progress(f"your questions: {system}")
+        rows: list[dict[str, Any]] = []
+        if system == "traditional":
+            qa = make_baseline(index, llm)
+            for c in cases:
+                r = baseline_ask(qa, c.question)
+                rows.append(
+                    {
+                        "question": c.question,
+                        "correct": _correct(r["answer"], c),
+                        "latency_ms": r["latency_ms"],
+                        "answer": r["answer"][:300],
+                        "answer_words": _words(r["answer"]),
+                    }
+                )
+        else:
+            engine = Engine(
+                index,
+                llm=llm,
+                options=Options() if system == "rm3" else Options.fine_slicing(),
+                profile=profile if system == "rm3" else None,
+            )
+            for c in cases:
+                r = engine.ask(c.question)
+                rows.append(
+                    {
+                        "question": c.question,
+                        "correct": _correct(r["answer"], c),
+                        "latency_ms": r["timings_ms"]["total"],
+                        "answer": r["answer"][:300],
+                        "answer_words": _words(r["answer"]),
+                    }
+                )
+        k = sum(r["correct"] for r in rows)
+        lat = [r["latency_ms"] for r in rows]
+        out[system] = {
+            "answer_words_mean": round(statistics.fmean(r["answer_words"] for r in rows), 1)
+            if rows
+            else None,
+            "accuracy": round(k / len(rows), 3) if rows else None,
+            "correct": k,
+            "n": len(rows),
+            "ci95": _wilson(k, len(rows)),
+            "latency_p50": _pct(lat, 0.5),
+            "latency_p95": _pct(lat, 0.95),
+            "rows": rows,
+        }
+    return out
+
+
+def _kind_cell(kind: str) -> Callable[[dict[str, Any]], str]:
+    def cell(s: dict[str, Any]) -> str:
+        return f"{s['by_kind'][kind]['correct']}/{s['by_kind'][kind]['n']}"
+
+    return cell
+
+
+def print_report(report: dict[str, Any]) -> None:
+    systems = report["systems"]
+    names = list(systems)
+    print(
+        f"\nRM3-RAG++ benchmark - {report['document']} ({report['pages']} pages), "
+        f"{report['seeds']} seed(s), reasoner: {report['reasoner']}"
+    )
+    print(
+        "Known facts were planted at measured depths of YOUR document, with confusable distractors.\n"
+    )
+    w = 16
+    print("metric".ljust(34) + "".join(n.rjust(w) for n in names))
+
+    def line(label: str, fn: Callable[[dict[str, Any]], Any]) -> None:
+        vals = []
+        for n in names:
+            try:
+                v = fn(systems[n])
+            except (KeyError, TypeError):
+                v = None
+            vals.append("-" if v is None else str(v))
+        print(label.ljust(34) + "".join(v.rjust(w) for v in vals))
+
+    line("accuracy (all)", lambda s: f"{s['overall']['correct']}/{s['overall']['n']}")
+    for kind in sorted({k for s in systems.values() for k in s["by_kind"]}):
+        line(f"  {kind}", _kind_cell(kind))
+    line("middle-depth accuracy (0.3-0.7)", lambda s: s["middle_accuracy"]["accuracy"])
+    line("depth variation (pp)", lambda s: s["depth_variation_pp"])
+    line("citation precision", lambda s: s["citation_precision"])
+    line("mandatory coverage", lambda s: s.get("mandatory_coverage"))
+    line("unsupported-claim rate", lambda s: s.get("unsupported_claim_rate"))
+    line("positional stability", lambda s: s.get("positional_stability"))
+    line("latency p50 (ms)", lambda s: s["latency_ms"]["p50"])
+    line("latency p95 (ms)", lambda s: s["latency_ms"]["p95"])
+    line("latency p99 (ms)", lambda s: s["latency_ms"]["p99"])
+    line("context tokens (mean)", lambda s: s["context_tokens_mean"])
+    line("answer length (words, mean)", lambda s: s["answer_words_mean"])
+    line("ingest (ms)", lambda s: s["ingest_ms"])
+    if "rm3" in systems and systems["rm3"].get("failures"):
+        print("\nRM3 failure diagnosis:", systems["rm3"]["failures"])
+    if report.get("positional_calibration"):
+        c = report["positional_calibration"]
+        print(
+            f"\nPrompt-position study ({c['questions']} questions, {c['n_items']} evidence items): "
+            f"accuracy at slots {c['slots']} = {c['accuracy']}  -> variation {c['variation_pp']} pp"
+        )
+    if report.get("acceptance"):
+        print("\nAcceptance criteria (RM3):")
+        for r in report["acceptance"]:
+            print(
+                f"  [{r['status']:>4}] {r['kpi']:<48} target {r['target']:<8} measured {r['measured']}"
+                + (f"  ({r['note']})" if r["note"] else "")
+            )
+    if report.get("gold_qa"):
+        print("\nYour questions:")
+        for n, g in report["gold_qa"].items():
+            print(
+                f"  {n:<14} {g['correct']}/{g['n']} correct, p50 {g['latency_p50']} ms, p95 {g['latency_p95']} ms, "
+                f"answers average {g['answer_words_mean']} words"
+            )
+
+
+# -- web page and HTTP API ---------------------------------------------------------------------------
+
+_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>RM3-RAG</title><style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#1b1b1b;--mut:#666;--bd:#ddd;--ac:#0b57d0;--ok:#137333;--bad:#c5221f;--warn:#b06000}
+@media (prefers-color-scheme:dark){:root{--bg:#151515;--fg:#eee;--mut:#aaa;--bd:#333;--ac:#8ab4f8;--ok:#81c995;--bad:#f28b82;--warn:#fdd663}}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
+main{max-width:1000px;margin:0 auto;padding:20px 16px}h1{font-size:1.4rem;margin:0 0 4px}
+h2{font-size:1.05rem;margin:22px 0 6px}p.m{color:var(--mut);margin:0 0 14px}
+input,select,button,textarea{font:inherit;padding:8px 10px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--fg)}
+button{background:var(--ac);color:#fff;border:0;cursor:pointer}button:disabled{opacity:.5}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}.grow{flex:1;min-width:200px}
+.card{border:1px solid var(--bd);border-radius:10px;padding:12px;margin:10px 0}
+table{border-collapse:collapse;width:100%;font-size:.85rem}th,td{text-align:left;padding:4px 6px;border-bottom:1px solid var(--bd);vertical-align:top}
+.b{display:inline-block;padding:1px 8px;border-radius:10px;font-size:.8rem;border:1px solid currentColor}
+.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}.mut{color:var(--mut)}pre{white-space:pre-wrap;margin:0}
+</style></head><body><main>
+<h1>RM3-RAG++ document Q&amp;A</h1><p class="m">Upload a PDF, ask questions, see evidence, coverage, verification and latency.</p>
+<div class="row"><input id="tok" type="password" placeholder="Access token (if the server needs one)" class="grow"></div>
+<h2>1. Document</h2><div class="row"><input id="file" type="file" accept=".pdf,.txt,.md"><button id="up">Upload and ingest</button><span id="upm" class="mut"></span></div>
+<div class="row"><select id="doc" class="grow"></select><button id="ref">Refresh</button></div>
+<h2>2. Ask</h2><div class="row"><input id="q" class="grow" placeholder="e.g. What is the notice period and the liability cap?"><button id="ask">Ask</button></div>
+<div class="row"><label><input type="checkbox" id="cmp"> compare with traditional RAG</label><label><input type="checkbox" id="pp"> positional passes always</label><button id="newsess" style="background:none;color:var(--ac)">new session</button><span id="sess" class="mut"></span></div>
+<div id="out"></div>
+<h2>3. Benchmark this document</h2><p class="m">Plants known facts at measured depths with confusable distractors and compares systems.</p>
+<div class="row"><label>seeds <input id="seeds" type="number" value="1" min="1" max="5" style="width:70px"></label><button id="bench">Run benchmark</button><span id="bm" class="mut"></span></div><div id="bout"></div>
+</main><script>
+const $=id=>document.getElementById(id);const S=window.sessionStorage;
+let sess=S.getItem('rm3s')||Math.random().toString(36).slice(2,12);S.setItem('rm3s',sess);$('sess').textContent='session '+sess;
+$('tok').value=S.getItem('rm3t')||'';$('tok').onchange=()=>S.setItem('rm3t',$('tok').value);
+const H=(x={})=>Object.assign(x,$('tok').value?{authorization:'Bearer '+$('tok').value}:{});
+function el(t,txt,cls){const e=document.createElement(t);if(txt!=null)e.textContent=String(txt);if(cls)e.className=cls;return e}
+function table(head,rows){const t=el('table');const tr=el('tr');head.forEach(h=>tr.appendChild(el('th',h)));t.appendChild(tr);
+rows.forEach(r=>{const x=el('tr');r.forEach(c=>{const td=el('td');if(c instanceof Node)td.appendChild(c);else td.textContent=c==null?'':String(c);x.appendChild(td)});t.appendChild(x)});return t}
+async function api(path,opt={}){const r=await fetch(path,Object.assign(opt,{headers:H(opt.headers||{})}));const d=await r.json().catch(()=>({error:'bad response'}));if(!r.ok)throw new Error(d.message||d.error||r.status);return d}
+async function docs(){try{const d=await api('/api/docs');const s=$('doc');s.replaceChildren();d.forEach(x=>{const o=el('option',`${x.name} - ${x.pages} pages, ${x.slices} slices`);o.value=x.doc_id;s.appendChild(o)})}catch(e){$('upm').textContent=e.message}}
+$('ref').onclick=docs;$('newsess').onclick=()=>{sess=Math.random().toString(36).slice(2,12);S.setItem('rm3s',sess);$('sess').textContent='session '+sess};
+$('up').onclick=async()=>{const f=$('file').files[0];if(!f)return;$('upm').textContent='ingesting...';
+try{const d=await api('/api/ingest?name='+encodeURIComponent(f.name),{method:'POST',body:f});$('upm').textContent=`ingested ${d.name}: ${d.slices} slices in ${d.ingest_ms} ms`;await docs();$('doc').value=d.doc_id}catch(e){$('upm').textContent='error: '+e.message}};
+function badge(s){return el('span',s,'b '+({answered:'ok',not_found:'warn',partial:'warn',conflict:'bad'}[s]||'mut'))}
+$('ask').onclick=async()=>{const out=$('out');out.replaceChildren(el('p','thinking...','mut'));$('ask').disabled=true;
+try{const r=await api('/api/ask',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({doc_id:$('doc').value,question:$('q').value,session_id:sess,compare_baseline:$('cmp').checked,passes:$('pp').checked?'always':'auto'})});
+out.replaceChildren();const c=el('div',null,'card');const h=el('div');h.appendChild(badge(r.status));h.appendChild(el('span',`  ${r.timings_ms.total} ms - ${r.context_tokens} context tokens - ${r.models.join(', ')}`+(r.memory.used?' - memory used':'')+(r.memory.written?' - memory written':''),'mut'));c.appendChild(h);
+if(r.rewritten!==r.question)c.appendChild(el('p','interpreted as: '+r.rewritten,'mut'));c.appendChild(el('pre',r.answer));
+c.appendChild(el('p',`verification: ${r.verification.supported}/${r.verification.claims} claims supported`+(r.verification.unsupported.length?' - UNSUPPORTED: '+r.verification.unsupported.join(' | '):''),r.verification.unsupported.length?'bad':'ok'));
+c.appendChild(table(['stage','ms'],Object.entries(r.timings_ms)));out.appendChild(c);
+r.subtasks.forEach((s,i)=>{const d=el('div',null,'card');d.appendChild(el('b',`Subtask ${i+1}: ${s.text}`));
+d.appendChild(el('p',`model ${s.model} - coverage ${Math.round(s.coverage*100)}% - recursion depth ${s.recursion_depth}`+(s.recursion_actions.length?' ('+s.recursion_actions.join('; ')+')':'')+(s.stability?` - positional agreement ${s.stability.agreement}`:'')+(s.conflict?' - CONFLICT':''),s.conflict?'bad':'mut'));
+if(s.hops.length)d.appendChild(el('p','dependency resolved: '+s.hops.map(h=>h.from+' -> '+h.to).join(', '),'mut'));
+d.appendChild(table(['mandatory evidence','retrieved','injected','evaluated','status'],s.coverage_table.map(x=>[x.item,x.retrieved?'yes':'no',x.injected?'yes':'no',x.evaluated?'yes':'no',el('span',x.status,x.status==='verified'?'ok':'bad')])));
+d.appendChild(el('p',`context: ${s.context_tokens} tokens, order ${s.orchestration.order}`,'mut'));
+d.appendChild(table(['id','pos','page','score','via','evidence'],s.evidence.map(e=>[e.eid,e.position,e.page,e.score,e.via+(e.dependency_of?' of '+e.dependency_of:''),e.text.slice(0,240)])));out.appendChild(d)});
+if(r.baseline){const b=el('div',null,'card');b.appendChild(el('b','Traditional RAG (for comparison)'));b.appendChild(el('p',`${r.baseline.latency_ms} ms - ${r.baseline.context_tokens} context tokens`,'mut'));b.appendChild(el('pre',r.baseline.answer));out.appendChild(b)}}
+catch(e){out.replaceChildren(el('p','error: '+e.message,'bad'))}finally{$('ask').disabled=false}};
+$('q').addEventListener('keydown',e=>{if(e.key==='Enter')$('ask').click()});
+$('bench').onclick=async()=>{$('bench').disabled=true;$('bm').textContent='starting...';
+try{const j=await api('/api/bench',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({doc_id:$('doc').value,seeds:+$('seeds').value})});
+for(;;){await new Promise(r=>setTimeout(r,2000));const s=await api('/api/bench/'+j.job_id);$('bm').textContent=s.status+' '+(s.progress||'');if(s.status!=='running'){if(s.report)showBench(s.report);break}}}
+catch(e){$('bm').textContent='error: '+e.message}finally{$('bench').disabled=false}};
+function showBench(r){const o=$('bout');o.replaceChildren();const n=Object.keys(r.systems);const g=(s,f)=>{try{const v=f(r.systems[s]);return v==null?'-':v}catch(_){return '-'}};
+const rows=[['accuracy',s=>s.overall.correct+'/'+s.overall.n],['middle-depth accuracy',s=>s.middle_accuracy.accuracy],['depth variation pp',s=>s.depth_variation_pp],['citation precision',s=>s.citation_precision],['mandatory coverage',s=>s.mandatory_coverage],['latency p50 ms',s=>s.latency_ms.p50],['latency p95 ms',s=>s.latency_ms.p95],['context tokens',s=>s.context_tokens_mean]];
+Object.keys(r.systems[n[0]].by_kind).forEach(k=>rows.splice(1,0,['  '+k,s=>s.by_kind[k].correct+'/'+s.by_kind[k].n]));
+o.appendChild(table(['metric'].concat(n),rows.map(([l,f])=>[l].concat(n.map(s=>g(s,f))))));
+if(r.acceptance){o.appendChild(el('h2','Acceptance criteria (RM3)'));o.appendChild(table(['KPI','target','measured','status'],r.acceptance.map(a=>[a.kpi,a.target,a.measured==null?'-':a.measured,el('span',a.status,a.status==='PASS'?'ok':a.status==='FAIL'?'bad':'mut')])))}}
+docs();
+</script></body></html>"""
+
+
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(
+        self,
+        addr: tuple[str, int],
+        store: Store,
+        token: str | None,
+        llm: LLMReasoner | None,
+        max_upload: int,
+    ) -> None:
+        super().__init__(addr, _Handler)
+        self.store, self.token, self.llm, self.max_upload = store, token, llm, max_upload
+        self.jobs: dict[str, dict[str, Any]] = {}
+        self.baselines: dict[str, Any] = {}
+        self.lock = threading.Lock()
+
+
+class _Handler(BaseHTTPRequestHandler):
+    server: _Server
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: Any) -> None:
+        sys.stderr.write(
+            f"{self.address_string()} {self.command} {self.path.split('?')[0]} {args[1] if len(args) > 1 else ''}\n"
+        )
+
+    def _send(self, status: int, body: bytes, ctype: str) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if ctype.startswith("text/html"):
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'none'; style-src 'unsafe-inline'; "
+                "script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+            )
+            self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, status: int, data: Any) -> None:
+        self._send(
+            status, json.dumps(data, ensure_ascii=False).encode(), "application/json; charset=utf-8"
+        )
+
+    def _err(self, status: int, code: str, message: str) -> None:
+        self._json(status, {"error": code, "message": message})
+
+    def _namespace(self) -> str | None:
+        """Tenant namespace for memory isolation; None if the token is wrong."""
+        auth = self.headers.get("Authorization", "")
+        supplied = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        if self.server.token is None:
+            return "public"
+        if supplied and secrets.compare_digest(supplied.encode(), self.server.token.encode()):
+            return "t" + hashlib.sha256(supplied.encode()).hexdigest()[:16]
+        return None
+
+    def _body(self, limit: int) -> bytes | None:
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = -1
+        if n < 0 or n > limit:
+            self.close_connection = True
+            self._err(413, "too_large", f"Body must be at most {limit} bytes.")
+            return None
+        return self.rfile.read(n) if n else b""
+
+    def do_GET(self) -> None:
+        path = urllib.parse.urlsplit(self.path).path
+        if path == "/":
+            return self._send(200, _PAGE.encode(), "text/html; charset=utf-8")
+        if path == "/api/health":
+            return self._json(
+                200,
+                {
+                    "status": "ok",
+                    "version": VERSION,
+                    "reasoner": self.server.llm.name if self.server.llm else "extractive",
+                },
+            )
+        if self._namespace() is None:
+            return self._err(401, "unauthorized", "Missing or invalid token.")
+        if path == "/api/docs":
+            return self._json(200, self.server.store.list())
+        if path.startswith("/api/bench/"):
+            job = self.server.jobs.get(path.rsplit("/", 1)[1])
+            return self._json(200, job) if job else self._err(404, "not_found", "No such job.")
+        return self._err(404, "not_found", "No such route.")
+
+    def do_POST(self) -> None:
+        url = urllib.parse.urlsplit(self.path)
+        ns = self._namespace()
+        if ns is None:
+            return self._err(401, "unauthorized", "Missing or invalid token.")
+        try:
+            if url.path == "/api/ingest":
+                body = self._body(self.server.max_upload)
+                if body is None:
+                    return None
+                name = urllib.parse.parse_qs(url.query).get("name", ["upload.pdf"])[0][:200]
+                index = self.server.store.ingest_bytes(body, name)
+                return self._json(201, {"doc_id": index.doc_id, **index.meta})
+            raw = self._body(64 * 1024)
+            if raw is None:
+                return None
+            data = json.loads(raw or b"{}")
+            if not isinstance(data, dict):
+                return self._err(400, "bad_request", "Send a JSON object.")
+            if url.path == "/api/ask":
+                return self._ask(data, ns)
+            if url.path == "/api/bench":
+                return self._bench(data)
+            return self._err(404, "not_found", "No such route.")
+        except json.JSONDecodeError:
+            return self._err(400, "bad_request", "Invalid JSON.")
+        except (ValueError, OSError) as exc:
+            return self._err(422, "invalid_request", str(exc)[:300])
+        except Exception as exc:  # report, never leak a traceback
+            sys.stderr.write(f"error: {type(exc).__name__}: {exc}\n")
+            return self._err(500, "internal_error", type(exc).__name__)
+
+    def _ask(self, data: dict[str, Any], ns: str) -> None:
+        index = self.server.store.get(str(data.get("doc_id", "")))
+        question = str(data.get("question", "")).strip()[:2000]
+        if index is None:
+            return self._err(404, "not_found", "Unknown doc_id. Upload a document first.")
+        if not question:
+            return self._err(422, "invalid_request", "question is required.")
+        session = str(data.get("session_id") or "default")
+        memory = self.server.store.memory(ns, index.doc_id, session)
+        llm = self.server.llm
+        profile = self.server.store.profile(llm.name) if llm else None
+        engine = Engine(index, llm=llm, profile=profile)
+        passes = data.get("passes") if data.get("passes") in ("auto", "always", "off") else None
+        result = engine.ask(question, memory=memory, passes=passes)
+        if data.get("compare_baseline"):
+            with self.server.lock:
+                qa = self.server.baselines.get(index.doc_id) or make_baseline(index, llm)
+                self.server.baselines[index.doc_id] = qa
+            result["baseline"] = baseline_ask(qa, result["rewritten"])
+        return self._json(200, result)
+
+    def _bench(self, data: dict[str, Any]) -> None:
+        index = self.server.store.get(str(data.get("doc_id", "")))
+        if index is None:
+            return self._err(404, "not_found", "Unknown doc_id.")
+        if any(j["status"] == "running" for j in self.server.jobs.values()):
+            return self._err(409, "busy", "A benchmark is already running.")
+        seeds = max(1, min(5, int(data.get("seeds", 1))))
+        job_id = uuid.uuid4().hex[:12]
+        job: dict[str, Any] = {"status": "running", "progress": "", "report": None}
+        self.server.jobs[job_id] = job
+
+        def work() -> None:
+            try:
+                job["report"] = run_bench(
+                    index.document(),
+                    name=index.name,
+                    seeds=seeds,
+                    llm=self.server.llm,
+                    systems=("traditional", "rm3")
+                    if self.server.llm
+                    else ("traditional", "fine_slicing", "rm3"),
+                    progress=lambda m: job.__setitem__("progress", m),
+                )
+                job["report"].pop("rows", None)
+                job["status"] = "done"
+            except Exception as exc:
+                job.update(status="failed", progress=f"{type(exc).__name__}: {exc}")
+
+        threading.Thread(target=work, daemon=True).start()
+        return self._json(202, {"job_id": job_id})
+
+
+def serve(
+    store: Store,
+    host: str,
+    port: int,
+    token: str | None,
+    llm: LLMReasoner | None,
+    max_upload_mb: int = 50,
+) -> None:
+    server = _Server((host, port), store, token, llm, max_upload_mb * 1024 * 1024)
+    if token is None and host not in ("127.0.0.1", "localhost", "::1"):
+        print(
+            "WARNING: listening on a public address WITHOUT a token. Set RM3_TOKEN.",
+            file=sys.stderr,
+        )
+    print(
+        f"RM3-RAG++ on http://{host}:{port}  (reasoner: {llm.name if llm else 'extractive'}, store: {store.root})"
+    )
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+# -- command line ------------------------------------------------------------------------------------
+
+
+def _print_result(r: dict[str, Any], verbose: bool) -> None:
+    print(f"\nQ: {r['question']}")
+    if r["rewritten"] != r["question"]:
+        print(f"   (interpreted as: {r['rewritten']})")
+    print(f"A [{r['status']}]: {r['answer']}")
+    for c in r["citations"]:
+        print(f"   [{c['eid']}] page {c['page']} - {c['heading'] or '(untitled)'}")
+    v = r["verification"]
+    print(
+        f"   verified {v['supported']}/{v['claims']} claims; models {', '.join(r['models'])}; "
+        f"{r['context_tokens']} context tokens; {r['timings_ms']['total']} ms"
+    )
+    if verbose:
+        for s in r["subtasks"]:
+            print(
+                f"   - subtask: {s['text']}  coverage {s['coverage']:.0%}, depth {s['recursion_depth']}, "
+                f"hops {[h['to'] for h in s['hops']]}, stable {s['stable']}"
+            )
+            for row in s["coverage_table"]:
+                print(f"       {row['status']:<10} {row['item']}")
+        print("   timings (ms):", r["timings_ms"])
+    if r.get("baseline"):
+        b = r["baseline"]
+        print(
+            f"   traditional RAG ({b['latency_ms']} ms, {b['context_tokens']} tokens): {b['answer'][:300]}"
+        )
+
+
+def _load_index(store: Store, source: str) -> DocIndex:
+    index = store.get(source)
+    if index is not None:
+        return index
+    if not Path(source).is_file():
+        raise SystemExit(f"Not a file or ingested doc_id: {source}")
+    t0 = time.perf_counter()
+    index = store.ingest_file(source)
+    print(
+        f"ingested {index.name}: {index.meta['pages']} pages, {index.meta['slices']} slices "
+        f"({(time.perf_counter() - t0) * 1000:.0f} ms) -> doc_id {index.doc_id}",
+        file=sys.stderr,
+    )
+    return index
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Command-line entry point (``rm3rag``)."""
+    ap = argparse.ArgumentParser(
+        prog="rm3rag",
+        description=__doc__.split("\n\n")[0],
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    ap.add_argument(
+        "--store", default=os.environ.get("RM3_STORE", "rm3_store"), help="Data directory"
+    )
+    ap.add_argument(
+        "--llm",
+        default=os.environ.get("RM3_LLM", "none"),
+        choices=["none", "local", "ollama", "openai", "anthropic"],
+        help="Reasoning model: none = built-in extractive engine",
+    )
+    ap.add_argument("--model", help="Model name (ollama/openai/anthropic)")
+    ap.add_argument(
+        "--model-path", help=f"GGUF file for --llm local (default {DEFAULT_MODEL_PATH})"
+    )
+    ap.add_argument("--base-url", help="Server URL for --llm ollama/openai")
+    ap.add_argument("--n-ctx", type=int, default=4096, help="Context window for --llm local")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("ingest", help="Ingest a PDF/TXT/MD file")
+    p.add_argument("file")
+    p = sub.add_parser("ask", help="Ask questions about a file or ingested doc_id")
+    p.add_argument("source")
+    p.add_argument("questions", nargs="+")
+    p.add_argument("--session", default="cli")
+    p.add_argument("--passes", choices=["auto", "always", "off"])
+    p.add_argument("--compare", action="store_true", help="Also run traditional RAG")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("-v", "--verbose", action="store_true")
+    p.add_argument("--server", help="Ask a running rm3rag server instead (URL)")
+    p.add_argument("--token", default=os.environ.get("RM3_TOKEN"))
+    p = sub.add_parser("chat", help="Interactive questions with session memory")
+    p.add_argument("source")
+    p = sub.add_parser("serve", help="Web page + HTTP API")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8080)
+    p.add_argument("--max-upload-mb", type=int, default=50)
+    p = sub.add_parser("bench", help="Accuracy, latency and positional robustness on your document")
+    p.add_argument("file")
+    p.add_argument("--seeds", type=int, default=3)
+    p.add_argument("--systems", default="traditional,fine_slicing,rm3")
+    p.add_argument("--calibrate", action="store_true", help="Learn the LLM's positional curve")
+    p.add_argument("--qa", help="Your own questions: JSON list of {question, expect}")
+    p.add_argument("--out", help="Write the full JSON report here")
+    args = ap.parse_args(argv)
+
+    if args.cmd == "ask" and args.server:
+        return _remote_ask(args)
+    store = Store(args.store)
+    llm = make_llm(
+        args.llm,
+        model=args.model,
+        model_path=args.model_path,
+        base_url=args.base_url,
+        n_ctx=args.n_ctx,
+    )
+    profile = store.profile(llm.name) if llm else None
+    if args.cmd == "ingest":
+        index = _load_index(store, args.file)
+        print(json.dumps({"doc_id": index.doc_id, **index.meta}, indent=1))
+        return 0
+    if args.cmd == "ask":
+        index = _load_index(store, args.source)
+        engine = Engine(index, llm=llm, profile=profile)
+        memory = store.memory("local", index.doc_id, args.session)
+        qa = make_baseline(index, llm) if args.compare else None
+        for q in args.questions:
+            r = engine.ask(q, memory=memory, passes=args.passes)
+            if qa is not None:
+                r["baseline"] = baseline_ask(qa, r["rewritten"])
+            if args.json:
+                print(json.dumps(r, ensure_ascii=False))
+            else:
+                _print_result(r, args.verbose)
+        return 0
+    if args.cmd == "chat":
+        index = _load_index(store, args.source)
+        engine = Engine(index, llm=llm, profile=profile)
+        memory = store.memory("local", index.doc_id, "chat-" + uuid.uuid4().hex[:8])
+        print("Ask questions (empty line to quit). Follow-ups like 'and its renewal?' use memory.")
+        while True:
+            try:
+                q = input("> ").strip()
+            except EOFError:
+                break
+            if not q:
+                break
+            _print_result(engine.ask(q, memory=memory), verbose=False)
+        return 0
+    if args.cmd == "serve":
+        token = os.environ.get("RM3_TOKEN") or None
+        serve(store, args.host, args.port, token, llm, args.max_upload_mb)
+        return 0
+    if args.cmd == "bench":
+        document = load_document(args.file)
+        systems = [s.strip() for s in args.systems.split(",") if s.strip()]
+        report = run_bench(
+            document,
+            name=Path(args.file).name,
+            seeds=args.seeds,
+            llm=llm,
+            systems=systems,
+            calibrate=args.calibrate,
+            qa_file=args.qa,
+            profile=profile,
+            progress=lambda m: print(m, file=sys.stderr),
+        )
+        if report.get("positional_calibration") and llm is not None:
+            path = store.save_profile(llm.name, report["positional_calibration"])
+            print(f"saved the learned positional profile to {path}", file=sys.stderr)
+        print_report(report)
+        if args.out:
+            Path(args.out).write_text(json.dumps(report, indent=1, ensure_ascii=False), "utf-8")
+            print(f"\nfull report: {args.out}")
+        return 0
+    return 1
+
+
+def _remote_ask(args: argparse.Namespace) -> int:
+    headers = {"content-type": "application/json"}
+    if args.token:
+        headers["authorization"] = f"Bearer {args.token}"
+    base = args.server.rstrip("/")
+    for q in args.questions:
+        body = json.dumps(
+            {
+                "doc_id": args.source,
+                "question": q,
+                "session_id": args.session,
+                "compare_baseline": args.compare,
+            }
+        ).encode()
+        req = urllib.request.Request(base + "/api/ask", data=body, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=600) as resp:
+                r = json.loads(resp.read())
+        except urllib.error.HTTPError as exc:
+            print(f"error {exc.code}: {exc.read()[:300].decode(errors='replace')}", file=sys.stderr)
+            return 2
+        print(json.dumps(r, ensure_ascii=False) if args.json else "", end="")
+        if not args.json:
+            _print_result(r, args.verbose)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

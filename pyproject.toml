@@ -48,6 +48,7 @@ dev = [
 
 [project.scripts]
 longdoc = "longdoc.cli:main"
+rm3rag = "longdoc.rm3:main"
 
 [project.urls]
 Documentation = "https://github.com/rahpalrah/lost-in-the-middle#readme"
@@ -91,6 +92,8 @@ convention = "google"
 "tests/test_server.py" = ["D", "E501", "E402"]
 "examples/**" = ["D"]
 "src/longdoc/web.py" = ["E501"]
+# one-file application: embedded HTML/JS page and report tables
+"src/longdoc/rm3.py" = ["E501", "D102"]
 "benchmarks/**" = ["D", "E501", "N818"]
 
 [tool.mypy]

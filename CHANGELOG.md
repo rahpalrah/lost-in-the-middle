@@ -6,6 +6,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-11-30
+
+### Added
+
+- **RM3-RAG++** (`rm3rag.py`, `longdoc.rm3`, `rm3rag` command): fine slicing, cross-reference
+  graph, question decomposition, multi-hop bridging, position-aware context orchestration with a
+  learnable per-model positional curve, evidence-coverage loop, contradiction reporting, claim
+  verification, multi-pass positional checks, validated session memory; web page and HTTP API;
+  `bench` with planted facts on your own PDF, failure diagnosis and acceptance criteria. See
+  `docs/RM3.md`.
+- `deploy/azure/deploy.sh` `MODE=rm3` deploys the RM3 web page as a second app.
+
+### Fixed
+
+- `LlamaCppClient` rejected requests for fewer than 256 answer tokens even when they fit.
+
 ## [0.9.0] - 2026-11-25
 
 ### Added

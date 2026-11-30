@@ -12,10 +12,14 @@
 #   SUBSCRIPTION   subscription ID or name (default: the signed-in default)
 #   LOCATION       Azure region (default: eastus)
 #   NAME           base name (default: longdoc)
+#   MODE           app (default: the longdoc API with self-service keys) or rm3 (the RM3-RAG++
+#                  web page and API: upload a PDF, ask, benchmark). Each mode is its own app.
 #   DRY_RUN=1      only print the app definition; change nothing
 set -euo pipefail
 
 NAME="${NAME:-longdoc}"
+MODE="${MODE:-app}"
+case "$MODE" in app|rm3) ;; *) echo "MODE must be app or rm3"; exit 1;; esac
 LOCATION="${LOCATION:-eastus}"
 TAG="v$(date +%Y%m%d%H%M%S)"
 PORT=8000
@@ -26,6 +30,37 @@ log() { printf '\n==> %s\n' "$*"; }
 
 # Render the Container Apps definition. Uses: ENV_ID IMAGE REG_BLOCK COMMAND_BLOCK ADMIN_TOKEN
 # SECRETS_EXTRA PUBLIC_URL STORAGE_NAME LOCATION
+set_mode() {  # HEALTH_PATH, SERVE (command line), APP, TOKEN_FILE for the chosen MODE
+  if [ "$MODE" = "rm3" ]; then
+    HEALTH_PATH=/api/health; SERVE="rm3rag serve --host 0.0.0.0 --port ${PORT}"
+    APP="${NAME}-rm3"; TOKEN_FILE="$HOME/${NAME}-rm3-token.txt"
+  else
+    HEALTH_PATH=/health; SERVE="longdoc serve --host 0.0.0.0 --port ${PORT}"
+    APP="${NAME}-app"; TOKEN_FILE="$HOME/${NAME}-admin-token.txt"
+  fi
+}
+set_mode
+
+env_block() {  # the app's environment variables (uses PUBLIC_URL at render time)
+  if [ "$MODE" = "rm3" ]; then
+    cat <<ENV
+          - { name: RM3_STORE, value: /data/rm3 }
+          - { name: RM3_TOKEN, secretRef: admin-token }
+ENV
+  else
+    cat <<ENV
+          - { name: LONGDOC_STORE_DIR, value: /data/documents }
+          - { name: LONGDOC_ACCOUNTS_FILE, value: /data/accounts.json }
+          - { name: LONGDOC_EVENTS_FILE, value: /data/events.log }
+          - { name: LONGDOC_PUBLIC_URL, value: "${PUBLIC_URL}" }
+          - { name: LONGDOC_ADMIN_TOKEN, secretRef: admin-token }
+          - { name: LONGDOC_TRUST_PROXY, value: "1" }
+          - { name: LONGDOC_RATE_LIMIT_PER_MIN, value: "120" }
+          - { name: LONGDOC_MAX_UPLOAD_MB, value: "25" }
+ENV
+  fi
+}
+
 render_yaml() {
   cat <<YAML
 location: ${LOCATION}
@@ -52,23 +87,16 @@ ${COMMAND_BLOCK}
           cpu: 0.5
           memory: 1Gi
         env:
-          - { name: LONGDOC_STORE_DIR, value: /data/documents }
-          - { name: LONGDOC_ACCOUNTS_FILE, value: /data/accounts.json }
-          - { name: LONGDOC_EVENTS_FILE, value: /data/events.log }
-          - { name: LONGDOC_PUBLIC_URL, value: "${PUBLIC_URL}" }
-          - { name: LONGDOC_ADMIN_TOKEN, secretRef: admin-token }
-          - { name: LONGDOC_TRUST_PROXY, value: "1" }
-          - { name: LONGDOC_RATE_LIMIT_PER_MIN, value: "120" }
-          - { name: LONGDOC_MAX_UPLOAD_MB, value: "25" }
+$(env_block)
         volumeMounts:
           - { volumeName: data, mountPath: /data }
         probes:
           - type: Startup
-            httpGet: { path: /health, port: ${PORT} }
+            httpGet: { path: ${HEALTH_PATH}, port: ${PORT} }
             periodSeconds: 5
             failureThreshold: 60
           - type: Liveness
-            httpGet: { path: /health, port: ${PORT} }
+            httpGet: { path: ${HEALTH_PATH}, port: ${PORT} }
             periodSeconds: 30
     scale:
       minReplicas: 1
@@ -87,6 +115,7 @@ if [ "${DRY_RUN:-}" = "1" ]; then
   STORAGE_NAME=${NAME}storage; SECRETS_EXTRA=""; COMMAND_BLOCK=""
   REG_BLOCK=$'    registries:\n      - server: acr.azurecr.io\n        username: u\n        passwordSecretRef: acr-password'
   SECRETS_EXTRA=$'      - name: acr-password\n        value: "x"'
+  if [ "$MODE" = "rm3" ]; then COMMAND_BLOCK=$'        command: ["sh", "-c"]\n'"        args: [\"exec ${SERVE}\"]"; fi
   render_yaml
   exit 0
 fi
@@ -137,20 +166,22 @@ if az acr create -n "$ACR" -g "$RG" -l "$LOCATION" --sku Basic --admin-enabled t
   IMAGE="${LOGIN_SERVER}/${NAME}:${TAG}"
   REG_BLOCK=$'    registries:\n'"      - server: ${LOGIN_SERVER}"$'\n'"        username: ${ACR_USER}"$'\n        passwordSecretRef: acr-password'
   SECRETS_EXTRA=$'      - name: acr-password\n'"        value: \"${ACR_PASS}\""
+  if [ "$MODE" = "rm3" ]; then  # same image, different program
+    COMMAND_BLOCK=$'        command: ["sh", "-c"]\n'"        args: [\"exec ${SERVE}\"]"
+  fi
 else
   log "Registry build is not available on this subscription; running from the public Python image"
   IMAGE="docker.io/library/python:3.12-slim"
-  COMMAND_BLOCK=$'        command: ["sh", "-c"]\n'"        args: [\"pip install --no-cache-dir ${REPO_URL}/archive/refs/heads/main.zip && exec longdoc serve --host 0.0.0.0 --port ${PORT}\"]"
+  COMMAND_BLOCK=$'        command: ["sh", "-c"]\n'"        args: [\"pip install --no-cache-dir ${REPO_URL}/archive/refs/heads/main.zip && exec ${SERVE}\"]"
 fi
 
-ADMIN_FILE="$HOME/${NAME}-admin-token.txt"
+ADMIN_FILE="$TOKEN_FILE"
 if [ -s "$ADMIN_FILE" ]; then ADMIN_TOKEN="$(cat "$ADMIN_FILE")"
 else
   ADMIN_TOKEN="$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40)"
   (umask 077; printf '%s' "$ADMIN_TOKEN" > "$ADMIN_FILE")
 fi
 
-APP="${NAME}-app"
 DOMAIN="$(az containerapp env show -n "$ENV_NAME" -g "$RG" --query properties.defaultDomain -o tsv)"
 PUBLIC_URL="https://${APP}.${DOMAIN}"
 YAML_FILE="$(mktemp)"; trap 'rm -f "$YAML_FILE"' EXIT
@@ -171,16 +202,29 @@ fi
 FQDN="$(az containerapp show -n "$APP" -g "$RG" --query properties.configuration.ingress.fqdn -o tsv)"
 PUBLIC_URL="https://${FQDN}"
 
-log "Waiting for the app to answer at ${PUBLIC_URL}/health"
+log "Waiting for the app to answer at ${PUBLIC_URL}${HEALTH_PATH}"
 ok=""
 for _ in $(seq 1 40); do
-  if curl -fsS --max-time 5 "${PUBLIC_URL}/health" >/dev/null 2>&1; then ok=1; break; fi
+  if curl -fsS --max-time 5 "${PUBLIC_URL}${HEALTH_PATH}" >/dev/null 2>&1; then ok=1; break; fi
   sleep 6
 done
 if [ -z "$ok" ]; then
   echo "The app did not answer in time. Recent logs:"
   az containerapp logs show -n "$APP" -g "$RG" --tail 50 2>&1 || true
   exit 1
+fi
+
+if [ "$MODE" = "rm3" ]; then
+  cat <<DONE
+
+Deployed RM3-RAG++.
+  Web page:   ${PUBLIC_URL}          (upload a PDF, ask, benchmark)
+  Health:     ${PUBLIC_URL}/api/health
+  Token:      saved in ${ADMIN_FILE}  (paste it into the page's token box; never into chat)
+  Answers come from the built-in extractive engine: a local LLM does not fit this container size.
+Delete everything later:  az group delete -n ${RG}
+DONE
+  exit 0
 fi
 
 cat <<DONE
