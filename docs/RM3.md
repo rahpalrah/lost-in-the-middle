@@ -83,8 +83,41 @@ Read this carefully:
 
 ### Local Phi-3.5-mini (llama.cpp, Q4_K_M)
 
-Benchmark in progress; results will be added here. Run it yourself with
-`python rm3rag.py --llm local bench contract.pdf --seeds 1 --systems traditional,rm3 --calibrate`.
+One seed (18 planted questions) plus the 15 human-written questions, 4-core CPU, no GPU. Small
+samples: read these as directions, not precise rates.
+
+| | traditional RAG | RM3-RAG++ |
+|---|---:|---:|
+| planted facts, all | 12/18 | **18/18** |
+| - multi-hop | 0/2 | **2/2** |
+| - two needles in one question | 0/2 | **2/2** |
+| - contradiction (both values given) | 0/1 | **1/1** |
+| - unanswerable (declined) | 0/1 | **1/1** |
+| - follow-up (memory) | 1/1 | 1/1 |
+| - single needles (11 depths) | 11/11 | 11/11 |
+| citation precision | 0.83 | 0.91 |
+| context tokens per question | 928 | **170** |
+| latency p50 / p95 | 20.7 s / 44.5 s | **7.6 s / 33.4 s** |
+| **15 human-written questions** | 9/15, p50 29.4 s | 9/15, p50 **16.9 s** |
+
+**Prompt-position study (the actual Lost-in-the-Middle test).** The right evidence was placed
+first, in the middle or last among 10 near-duplicate evidence items (about 1,000 tokens), for 11
+questions: Phi-3.5 answered **11/11 at every position (0 pp variation)**. At this context size the
+model shows no positional loss, so PACO's ordering has nothing to correct; RM3's protection comes
+from keeping each subtask's context small (about 170 tokens) and from the checks below. The
+published effect appears with much longer contexts (20-30 documents); measuring that needs
+`--calibrate` with more items and a faster machine.
+
+**What the checks caught.** Of 23 claims Phi-3.5 made, 1 was unsupported (it wrote "NOT FOUND for
+the statement that the notice period is 16 days" while the document says 16 days; RM3 flagged it
+and added the missing statement with its citation) and 1 was under-cited (right fact, wrong
+evidence number). Multi-pass positional verification flagged 2 of 18 answers whose citations
+changed with evidence order. These are model errors the system detected; the 1% unsupported-claim
+target is not met with this small model.
+
+**Speed.** RM3 is 2.7x faster at the median because the model reads ~170 tokens instead of ~930;
+the slow tail (p95) comes from multi-part and multi-hop questions, which call the model several
+times, and from positional re-runs on risky answers.
 
 ## Limits
 
