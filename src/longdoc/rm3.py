@@ -68,7 +68,7 @@ import urllib.request
 import uuid
 from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import pairwise
 from pathlib import Path
@@ -615,6 +615,33 @@ def retrieve(index: DocIndex, task: Task, k: int) -> list[Cand]:
     return out
 
 
+def semantic_additions(
+    index: DocIndex,
+    task: Task,
+    cands: list[Cand],
+    semantic: dict[int, float],
+    window: int,
+    extra: int,
+) -> list[Cand]:
+    """The best meaning-based matches that keyword retrieval left out of its top ``window``.
+
+    They are added to the context, never swapped in: score mixing and rank fusion both pushed
+    keyword matches out of the small context on the contract benchmark, so neither is used.
+    """
+    if not semantic or extra <= 0:
+        return []
+    kept = {c.idx for c in cands[:window]}
+    top_cos = max(semantic.values()) or 1.0
+    out: list[Cand] = []
+    for i in sorted(semantic, key=lambda j: (-semantic[j], j)):
+        if len(out) >= extra:
+            break
+        if i in kept or (task.entities and not task.has_entity(index.lower[i])):
+            continue
+        out.append(Cand(i, round(max(0.0, semantic[i]) / top_cos, 4), "semantic"))
+    return out
+
+
 def bridge(index: DocIndex, task: Task, cands: list[Cand], max_hops: int = 2) -> list[Cand]:
     """Multi-hop dependency resolution through aliases and codes (e.g. a project's budget code)."""
     if not task.entities or not task.key_terms:
@@ -703,6 +730,7 @@ class Options:
     lam: float = 0.02
     mu: float = 0.35
     route: str = "llm"  # llm | hybrid  (used only when an LLM is configured)
+    semantic_extra: int = 2  # meaning-based passages added beyond the keyword context
 
     @classmethod
     def fine_slicing(cls) -> Options:
@@ -1310,8 +1338,14 @@ class Engine:
         llm: LLMReasoner | None = None,
         options: Options | None = None,
         profile: dict[str, Any] | None = None,
+        vectors: Vectors | None = None,
+        embedder: Any = None,
     ) -> None:
         self.index = index
+        self.vectors = (
+            vectors if vectors is not None and len(vectors) == len(index.slices) else None
+        )
+        self.embedder = embedder if self.vectors is not None else None
         self.extractive = ExtractiveReasoner()
         self.llm = llm
         self.opts = options or Options()
@@ -1417,7 +1451,26 @@ class Engine:
         idx = self.index
         t = time.perf_counter()
         task = make_task(text, idx)
+        semantic = None
+        if self.vectors is not None and self.embedder is not None:
+            query = getattr(self.embedder, "query_prefix", "") + text
+            semantic = self.vectors.search(self.embedder([query])[0], self.opts.candidates)
+            timings["embed_query"] += (time.perf_counter() - t) * 1000
+            t = time.perf_counter()
         cands = retrieve(idx, task, self.opts.candidates)
+        opts = self.opts
+        if semantic:
+            added = semantic_additions(
+                idx, task, cands, semantic, opts.max_items, opts.semantic_extra
+            )
+            if added:
+                ids = {c.idx for c in added}
+                cands = added + [c for c in cands if c.idx not in ids]
+                opts = replace(
+                    opts,
+                    max_items=opts.max_items + len(added),
+                    budget_tokens=opts.budget_tokens + 150 * len(added),
+                )
         timings["retrieve"] += (time.perf_counter() - t) * 1000
         t = time.perf_counter()
         hops = bridge(idx, task, cands) if self.opts.bridge else []
@@ -1426,7 +1479,7 @@ class Engine:
             cands = hops + [c for c in cands if c.idx not in known]
         timings["bridge"] += (time.perf_counter() - t) * 1000
         t = time.perf_counter()
-        items, meta = orchestrate(idx, task, cands, self.opts, self.profile, counter)
+        items, meta = orchestrate(idx, task, cands, opts, self.profile, counter)
         timings["orchestrate"] += (time.perf_counter() - t) * 1000
         reasoner = self._reasoner(task)
         mem = memory.relevant(task) if memory and self.opts.memory else None
@@ -1604,6 +1657,152 @@ class Engine:
             },
         }
         return sub, finding, items
+
+
+# -- meaning-based retrieval: embedders and cached vectors -------------------------------------------
+
+
+class OllamaEmbedder:
+    """Embeddings from an Ollama model (e.g. ``bge-m3``) through ``/api/embed``."""
+
+    def __init__(
+        self, model: str = "bge-m3", url: str | None = None, timeout: float = 600.0
+    ) -> None:
+        base = (url or os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")).rstrip("/")
+        self.url = base.removesuffix("/v1") + "/api/embed"
+        self.model, self.timeout = model, timeout
+        self.name = f"ollama-{model}"
+        self.query_prefix = ""
+
+    def __call__(self, texts: list[str]) -> list[list[float]]:
+        from longdoc.http import post_json
+
+        resp = post_json(
+            self.url,
+            {},
+            {"model": self.model, "input": texts},
+            timeout=self.timeout,
+            allow_insecure=True,
+        )
+        vectors = resp.body.get("embeddings")
+        if not isinstance(vectors, list) or len(vectors) != len(texts):
+            raise ValueError(f"{self.model} returned no embeddings (is it an embedding model?)")
+        return [list(map(float, v)) for v in vectors]
+
+
+class LocalEmbedder:
+    """A GGUF embedding model run by llama.cpp (e.g. bge-small-en-v1.5)."""
+
+    def __init__(self, path: str) -> None:
+        from longdoc.local import BGE_QUERY_PREFIX, LlamaCppEmbedder
+
+        self._embed = LlamaCppEmbedder(path)
+        self.name = "local-" + Path(path).stem
+        self.query_prefix = (
+            BGE_QUERY_PREFIX if "bge" in path.lower() and "m3" not in path.lower() else ""
+        )
+
+    def __call__(self, texts: list[str]) -> list[list[float]]:
+        return self._embed(texts)
+
+
+def make_embedder(spec: str | None) -> Any:
+    """``ollama:bge-m3`` | ``local:models/bge-small-en-v1.5-q8_0.gguf`` | ``none``."""
+    if not spec or spec == "none":
+        return None
+    kind, _, arg = spec.partition(":")
+    if kind == "ollama":
+        return OllamaEmbedder(arg or "bge-m3")
+    if kind == "local" and arg:
+        return LocalEmbedder(arg)
+    raise SystemExit(f"--embed must be ollama:MODEL or local:PATH.gguf, not {spec!r}")
+
+
+def _unit(v: Sequence[float]) -> list[float]:
+    n = math.sqrt(sum(x * x for x in v)) or 1.0
+    return [x / n for x in v]
+
+
+class Vectors:
+    """Unit vectors for every slice, stored as float32 next to the index (resumable)."""
+
+    def __init__(self, dim: int, data: Any, model: str) -> None:
+        self.dim, self.data, self.model = dim, data, model
+
+    def __len__(self) -> int:
+        return len(self.data) // self.dim if self.dim else 0
+
+    @staticmethod
+    def paths(store_root: Path, doc_id: str, model: str) -> tuple[Path, Path]:
+        slug = re.sub(r"[^A-Za-z0-9_.-]", "_", model)
+        base = store_root / "docs" / f"{doc_id}.{slug}"
+        return base.with_name(base.name + ".vec"), base.with_name(base.name + ".vec.json")
+
+    @classmethod
+    def load_or_build(
+        cls,
+        store_root: Path,
+        index: DocIndex,
+        embedder: Any,
+        *,
+        batch: int = 32,
+        progress: Callable[[str], None] | None = None,
+    ) -> Vectors:
+        from array import array
+
+        vec_path, head_path = cls.paths(store_root, index.doc_id, embedder.name)
+        data = array("f")
+        dim = 0
+        if head_path.exists() and vec_path.exists():
+            head = json.loads(head_path.read_text("utf-8"))
+            dim = int(head["dim"])
+            raw = vec_path.read_bytes()
+            whole = (len(raw) // (4 * dim)) * 4 * dim if dim else 0
+            if whole != len(raw):  # a torn last write: cut back to the last complete vector
+                with open(vec_path, "r+b") as fh:
+                    fh.truncate(whole)
+            data.frombytes(raw[:whole])
+        done = len(data) // dim if dim else 0
+        n = len(index.slices)
+        t0 = time.perf_counter()
+        vec_path.parent.mkdir(parents=True, exist_ok=True)
+        while done < n:
+            chunk = index.slices[done : done + batch]
+            texts = [f"{s.heading}\n{s.text}"[:2000] for s in chunk]
+            vectors = [_unit(v) for v in embedder(texts)]
+            dim = dim or len(vectors[0])
+            block = array("f", [x for v in vectors for x in v])
+            with open(vec_path, "ab") as fh:
+                fh.write(block.tobytes())
+            data.extend(block)
+            done += len(chunk)
+            head_path.write_text(
+                json.dumps({"model": embedder.name, "dim": dim, "count": done}), "utf-8"
+            )
+            if progress and (done == n or done % (batch * 20) == 0):
+                rate = done / max(1e-6, time.perf_counter() - t0)
+                progress(f"embedded {done}/{n} slices ({rate:.1f}/s)")
+        return cls(dim, data, embedder.name)
+
+    def search(self, query: Sequence[float], k: int) -> dict[int, float]:
+        """Cosine similarity of ``query`` to every slice; the ``k`` best as {slice index: score}."""
+        q = _unit(query)
+        dim, data = self.dim, self.data
+        try:  # optional fast path
+            import numpy as np
+
+            mat = np.frombuffer(data, dtype=np.float32).reshape(-1, dim)
+            sims = mat @ np.asarray(q, dtype=np.float32)
+            top = np.argsort(-sims)[:k]
+            return {int(i): float(sims[i]) for i in top}
+        except ImportError:
+            pass
+        import operator
+
+        scores = [
+            (sum(map(operator.mul, q, data[j * dim : (j + 1) * dim])), j) for j in range(len(self))
+        ]
+        return {j: s for s, j in heapq.nlargest(k, scores)}
 
 
 # -- exhaustive list mode -------------------------------------------------------------------------
@@ -2282,6 +2481,17 @@ def calibrate_positions(
     }
 
 
+def _semantic(index: DocIndex, embedder: Any, progress: Callable[[str], None]) -> dict[str, Any]:
+    """Vectors for a benchmark index (built in a temporary folder) or nothing."""
+    if embedder is None:
+        return {}
+    import tempfile
+
+    root = Path(tempfile.mkdtemp(prefix="rm3-vec-"))
+    vectors = Vectors.load_or_build(root, index, embedder, progress=progress)
+    return {"vectors": vectors, "embedder": embedder}
+
+
 def run_bench(
     document: Document,
     *,
@@ -2293,6 +2503,7 @@ def run_bench(
     qa_file: str | None = None,
     profile: dict[str, Any] | None = None,
     progress: Callable[[str], None] = print,
+    embedder: Any = None,
 ) -> dict[str, Any]:
     """Plant known facts into the real document and measure every system on them."""
     base_pages = [(p.number, p.text) for p in document.pages]
@@ -2341,7 +2552,11 @@ def run_bench(
             if system == "rm3" and llm is None:
                 opts.passes = "always"
             engine = Engine(
-                index, llm=llm, options=opts, profile=profile if system == "rm3" else None
+                index,
+                llm=llm,
+                options=opts,
+                profile=profile if system == "rm3" else None,
+                **_semantic(index, embedder if system == "rm3" else None, progress),
             )
             if system == "rm3" and calibrate and llm is not None and calibration is None:
                 progress("  learning the model's positional curve (prompt-position study)")
@@ -2397,7 +2612,9 @@ def run_bench(
     if "rm3" in systems:
         report["acceptance"] = acceptance(report["systems"]["rm3"], calibration)
     if qa_file:
-        report["gold_qa"] = run_gold_qa(document, name, qa_file, llm, systems, profile, progress)
+        report["gold_qa"] = run_gold_qa(
+            document, name, qa_file, llm, systems, profile, progress, embedder
+        )
     return report
 
 
@@ -2562,6 +2779,7 @@ def run_gold_qa(
     systems: Sequence[str],
     profile: dict[str, Any] | None,
     progress: Callable[[str], None],
+    embedder: Any = None,
 ) -> dict[str, Any]:
     """Accuracy on your own questions: [{"question": ..., "expect": ["..."] or [["a","b"],...]}]."""
     items = json.loads(Path(qa_file).read_text("utf-8"))
@@ -2596,6 +2814,7 @@ def run_gold_qa(
                 llm=llm,
                 options=Options() if system == "rm3" else Options.fine_slicing(),
                 profile=profile if system == "rm3" else None,
+                **_semantic(index, embedder if system == "rm3" else None, progress),
             )
             for c in cases:
                 r = engine.ask(c.question)
@@ -2784,6 +3003,40 @@ class _Server(ThreadingHTTPServer):
         self.jobs: dict[str, dict[str, Any]] = {}
         self.baselines: dict[str, Any] = {}
         self.lock = threading.Lock()
+        self.embedder: Any = None
+        self.vectors: dict[str, Vectors] = {}
+        self.building: set[str] = set()
+
+    def semantic_for(self, index: DocIndex) -> dict[str, Any]:
+        """Vectors for ``index`` if ready; otherwise start building them in the background."""
+        if self.embedder is None:
+            return {}
+        with self.lock:
+            ready = self.vectors.get(index.doc_id)
+            if ready is not None:
+                return {"vectors": ready, "embedder": self.embedder}
+            if index.doc_id in self.building:
+                return {}
+            self.building.add(index.doc_id)
+
+        def build() -> None:
+            try:
+                vec = Vectors.load_or_build(
+                    self.store.root,
+                    index,
+                    self.embedder,
+                    progress=lambda m: print(f"{index.doc_id}: {m}", file=sys.stderr),
+                )
+                with self.lock:
+                    self.vectors[index.doc_id] = vec
+            except Exception as exc:  # keep answering with keyword search
+                sys.stderr.write(f"embedding {index.doc_id} failed: {type(exc).__name__}: {exc}\n")
+            finally:
+                with self.lock:
+                    self.building.discard(index.doc_id)
+
+        threading.Thread(target=build, daemon=True).start()
+        return {}
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -2917,7 +3170,7 @@ class _Handler(BaseHTTPRequestHandler):
         memory = self.server.store.memory(ns, index.doc_id, session)
         llm = self.server.llm
         profile = self.server.store.profile(llm.name) if llm else None
-        engine = Engine(index, llm=llm, profile=profile)
+        engine = Engine(index, llm=llm, profile=profile, **self.server.semantic_for(index))
         passes = data.get("passes") if data.get("passes") in ("auto", "always", "off") else None
         result = engine.ask(question, memory=memory, passes=passes)
         if data.get("compare_baseline"):
@@ -2966,8 +3219,10 @@ def serve(
     token: str | None,
     llm: LLMReasoner | None,
     max_upload_mb: int = 50,
+    embedder: Any = None,
 ) -> None:
     server = _Server((host, port), store, token, llm, max_upload_mb * 1024 * 1024)
+    server.embedder = embedder
     if token is None and host not in ("127.0.0.1", "localhost", "::1"):
         print(
             "WARNING: listening on a public address WITHOUT a token. Set RM3_TOKEN.",
@@ -3070,8 +3325,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--base-url", help="Server URL for --llm ollama/openai")
     ap.add_argument("--n-ctx", type=int, default=4096, help="Context window for --llm local")
     ap.add_argument("--max-tokens", type=int, default=160, help="Answer length limit for the LLM")
+    ap.add_argument(
+        "--embed",
+        default=os.environ.get("RM3_EMBED", "none"),
+        help="Meaning-based retrieval: ollama:bge-m3 or local:PATH.gguf (default: none)",
+    )
     sub = ap.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("ingest", help="Ingest a PDF/TXT/MD file")
+    p = sub.add_parser("embed", help="Build meaning-based vectors for a document (needs --embed)")
+    p.add_argument("source")
+    p = sub.add_parser("ingest", help="Ingest a file, folder or .zip (PDF/TXT/MD)")
     p.add_argument("file")
     p = sub.add_parser("ask", help="Ask questions about a file or ingested doc_id")
     p.add_argument("source")
@@ -3126,13 +3388,37 @@ def _run(args: argparse.Namespace) -> int:
         max_tokens=args.max_tokens,
     )
     profile = store.profile(llm.name) if llm else None
+    embedder = make_embedder(args.embed)
+
+    def engine_for(index: DocIndex) -> Engine:
+        extra: dict[str, Any] = {}
+        if embedder is not None:
+            vectors = Vectors.load_or_build(
+                store.root, index, embedder, progress=lambda m: print(m, file=sys.stderr)
+            )
+            extra = {"vectors": vectors, "embedder": embedder}
+        return Engine(index, llm=llm, profile=profile, **extra)
+
+    if args.cmd == "embed":
+        if embedder is None:
+            raise SystemExit("embed needs --embed ollama:bge-m3 (or local:PATH.gguf)")
+        index = _load_index(store, args.source)
+        t0 = time.perf_counter()
+        vectors = Vectors.load_or_build(
+            store.root, index, embedder, progress=lambda m: print(m, file=sys.stderr)
+        )
+        print(
+            f"{len(vectors)} slice vectors ({vectors.dim} dims, {embedder.name}) ready for "
+            f"{index.doc_id} in {time.perf_counter() - t0:.1f} s"
+        )
+        return 0
     if args.cmd == "ingest":
         index = _load_index(store, args.file)
         print(json.dumps({"doc_id": index.doc_id, **index.meta}, indent=1))
         return 0
     if args.cmd == "ask":
         index = _load_index(store, args.source)
-        engine = Engine(index, llm=llm, profile=profile)
+        engine = engine_for(index)
         memory = store.memory("local", index.doc_id, args.session)
         qa = make_baseline(index, llm) if args.compare else None
         for q in args.questions:
@@ -3167,7 +3453,7 @@ def _run(args: argparse.Namespace) -> int:
         return 0
     if args.cmd == "chat":
         index = _load_index(store, args.source)
-        engine = Engine(index, llm=llm, profile=profile)
+        engine = engine_for(index)
         memory = store.memory("local", index.doc_id, "chat-" + uuid.uuid4().hex[:8])
         print("Ask questions (empty line to quit). Follow-ups like 'and its renewal?' use memory.")
         while True:
@@ -3181,7 +3467,7 @@ def _run(args: argparse.Namespace) -> int:
         return 0
     if args.cmd == "serve":
         token = os.environ.get("RM3_TOKEN") or None
-        serve(store, args.host, args.port, token, llm, args.max_upload_mb)
+        serve(store, args.host, args.port, token, llm, args.max_upload_mb, embedder)
         return 0
     if args.cmd == "bench":
         document = load_document(args.file)
@@ -3196,6 +3482,7 @@ def _run(args: argparse.Namespace) -> int:
             qa_file=args.qa,
             profile=profile,
             progress=lambda m: print(m, file=sys.stderr),
+            embedder=embedder,
         )
         if report.get("positional_calibration") and llm is not None:
             path = store.save_profile(llm.name, report["positional_calibration"])

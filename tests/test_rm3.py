@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+import re
 import urllib.error
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
@@ -719,3 +720,114 @@ def test_cli_list_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) ->
     )
     out = capsys.readouterr().out
     assert code == 0 and "in 3 file(s)" in out and "2025/c_v_state.txt" in out
+
+
+# -- meaning-based retrieval -------------------------------------------------------------------
+
+
+class BagEmbedder:
+    """A deterministic stand-in: one dimension per known word, synonyms share a dimension."""
+
+    name = "bag-test"
+    query_prefix = ""
+    SYN: ClassVar[dict[str, str]] = {
+        "warn": "notice",
+        "warning": "notice",
+        "tell": "notice",
+        "advance": "notice",
+        "money": "fee",
+        "pay": "fee",
+        "price": "fee",
+    }
+    VOCAB: ClassVar[list[str]] = ["notice", "fee", "liability", "term", "data", "budget", "court"]
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def __call__(self, texts: list[str]) -> list[list[float]]:
+        self.calls += 1
+        out = []
+        for t in texts:
+            words = [self.SYN.get(w, w) for w in re.findall(r"[a-z]+", t.lower())]
+            out.append([float(sum(w.startswith(v) for w in words)) + 0.01 for v in self.VOCAB])
+        return out
+
+
+def test_vectors_persist_and_resume(tmp_path: Path, index: DocIndex) -> None:
+    from longdoc.rm3 import Vectors
+
+    emb = BagEmbedder()
+    v1 = Vectors.load_or_build(tmp_path, index, emb, batch=3)
+    assert len(v1) == len(index.slices) and v1.dim == len(BagEmbedder.VOCAB)
+    calls = emb.calls
+    v2 = Vectors.load_or_build(tmp_path, index, emb)  # cached: no new embedding calls
+    assert emb.calls == calls and list(v2.data) == list(v1.data)
+    vec_path, _head = Vectors.paths(tmp_path, index.doc_id, emb.name)
+    raw = vec_path.read_bytes()
+    vec_path.write_bytes(
+        raw[: len(raw) // 2 + 3]
+    )  # a torn write: resume from the last whole vector
+    v3 = Vectors.load_or_build(tmp_path, index, emb)
+    assert len(v3) == len(index.slices) and list(v3.data) == list(v1.data)
+
+
+def test_semantic_matches_are_added_never_swapped(index: DocIndex, tmp_path: Path) -> None:
+    from longdoc.rm3 import Vectors
+
+    emb = BagEmbedder()
+    vectors = Vectors.load_or_build(tmp_path, index, emb)
+    q = "How much warning must be given before ending things with Service Heron-553?"
+    plain = Engine(index).ask(q)
+    hybrid = Engine(index, vectors=vectors, embedder=emb).ask(q)
+    plain_ids = {e["slice_id"] for e in plain["subtasks"][0]["evidence"] if e["via"] == "retrieval"}
+    hybrid_ids = {e["slice_id"] for e in hybrid["subtasks"][0]["evidence"]}
+    assert plain_ids <= hybrid_ids  # nothing keyword retrieval found is lost
+    assert "embed_query" in hybrid["timings_ms"]
+    # vectors for another document's slices are refused
+    assert (
+        Engine(
+            DocIndex.build("o", "o", Document.from_text(PAGES[0])), vectors=vectors, embedder=emb
+        ).vectors
+        is None
+    )
+
+
+def test_ollama_embedder_uses_the_embed_endpoint() -> None:
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from longdoc.rm3 import OllamaEmbedder, make_embedder
+
+    seen: list[dict[str, Any]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_: Any) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append({"path": self.path, **body})
+            data = json.dumps({"embeddings": [[1.0, 0.0, 0.0] for _ in body["input"]]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    srv = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        emb = OllamaEmbedder("bge-m3", url=f"http://127.0.0.1:{srv.server_address[1]}/v1")
+        assert emb(["a", "b"]) == [[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]
+    finally:
+        srv.shutdown()
+    assert (
+        seen[0]["path"] == "/api/embed"
+        and seen[0]["model"] == "bge-m3"
+        and seen[0]["input"] == ["a", "b"]
+    )
+    assert make_embedder("none") is None and isinstance(
+        make_embedder("ollama:bge-m3"), OllamaEmbedder
+    )
+    with pytest.raises(SystemExit):
+        make_embedder("weird")
