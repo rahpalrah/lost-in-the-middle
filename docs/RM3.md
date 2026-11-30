@@ -119,6 +119,54 @@ target is not met with this small model.
 the slow tail (p95) comes from multi-part and multi-hop questions, which call the model several
 times, and from positional re-runs on risky answers.
 
+
+## Collections, complete lists, meaning-based search, memory (v1.1)
+
+```bash
+# a folder, a .zip, or a folder inside a .zip becomes one collection; every answer cites its file
+python rm3rag.py ask C:/Downloads/archive.zip/supreme_court_judgments/2025 "Why was bail refused?"
+# complete list (scans every passage, grouped by file); "quotes" = exact phrase
+python rm3rag.py list C:/Downloads/archive.zip/supreme_court_judgments/2025 '"anticipatory bail"'
+# meaning-based search: build vectors once (resumable), then use --embed when asking
+python rm3rag.py --embed ollama:bge-m3 embed <doc_id>
+python rm3rag.py --embed ollama:bge-m3 --llm ollama --model qwen3:4b-instruct ask <doc_id> "..."
+# validated answers kept across sessions
+python rm3rag.py memory <doc_id>            # list;  --forget ID  /  --forget-all
+```
+
+| Feature | How it works | Measured |
+|---|---|---|
+| Collections | each slice keeps its file; unreadable files are reported and skipped; pages without text are flagged (run `ocrmypdf` first) | tested |
+| List mode | every slice scanned; all words (or `--any`) or "exact phrase"; grouped by file / section | complete by construction |
+| Meaning-based search | `bge-m3` (Ollama) or a local GGUF; the top 2 meaning matches are **added** to the keyword context, never swapped in | answer passage found 12/14 vs 11/14 keyword-only; Phi-3.5 answers 10/15 vs 11/15 (no gain) -> opt-in |
+| Definitions graph | `"X" means ...` / `(the "X")`; definitions of terms in the question or best evidence are added | tested |
+| Governed knowledge | only fully verified answers stored, with cited slices + text hash, model, time; reused only while that text is unchanged; per tenant; list/forget | tested |
+| Parallel subtasks | model calls for sub-questions run together (`--parallel`) | helps with Ollama/APIs; llama.cpp runs one at a time |
+| Synthesis | `--synthesize`: one extra LLM call merges multi-part answers, kept only if it verifies as well as the parts | see below |
+| Server access | `RM3_TOKEN`, `RM3_TOKENS` (comma list, one tenant each), `RM3_ACCOUNTS_FILE` (keys from the main app's /register; revocations apply at once), `RM3_RATE_LIMIT_PER_MIN` | tested |
+| Faster reload | tokens cached in the index; documents listed from small `.meta` files | 24k-slice reload ~40% faster |
+
+Not built: OCR (needs an external OCR engine), a full entity-relationship graph.
+
+## Troubleshooting
+
+* **HTTP 503 from Ollama, no explanation**: Windows sends Python's requests through the system
+  proxy (`python -c "import urllib.request; print(urllib.request.getproxies())"`). Since v1.1
+  requests to localhost always go direct; update with `git pull`.
+* **404 "model not found" although `ollama list` shows it**: the model's file is missing
+  (`ollama run <model>` says "read GGUF metadata ... cannot find the file"). Fix:
+  `ollama rm <model>` then `ollama pull <model>`.
+* **Qwen3 thinking models** (`qwen3:4b`): `<think>` blocks are removed and `/no_think` is sent;
+  `qwen3:4b-instruct` answers directly and is faster.
+* **"What is this document about?" finds nothing**: RM3 answers specific questions; use `list`
+  for "which documents mention X".
+* **Slow first question on a big collection**: ingestion (PDF reading) happens once; later
+  questions reuse the `doc_id`.
+
+## Position study at 30 items
+
+Running; results will be added here.
+
 ## Limits
 
 * Without an LLM, ordering cannot change answers (the extractive engine is order-independent),
