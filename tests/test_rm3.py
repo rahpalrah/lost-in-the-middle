@@ -954,7 +954,9 @@ def test_synthesis_is_kept_only_when_it_verifies(index: DocIndex) -> None:
 
         def _create(self, **kw: Any) -> Any:
             content = kw["messages"][0]["content"]
-            if "<findings>" in content:
+            if "<claim>" in content:  # the judge (on with synthesis) accepts the parts
+                text = "YES"
+            elif "<findings>" in content:
                 text = self.merged
             else:
                 m = re.search(r"\[(E\d+)\][^\n]*?(\d+ (?:million dollars|days))", content)
@@ -1190,3 +1192,38 @@ def test_strict_repair_cites_two_passages_for_a_two_hop_claim(index: DocIndex) -
     r = Engine(index, llm=llm).ask("What is the approved budget for Project Kestrel-417?")
     assert "57 million" in r["answer"] and r["status"] == "answered"
     assert len(r["citations"]) >= 2 and not r["verification"]["unsupported"]
+
+
+def test_judge_removes_claims_the_model_says_its_evidence_does_not_state(index: DocIndex) -> None:
+    class Judging(FakeLLM):
+        def _create(self, **kw: Any) -> Any:
+            content = kw["messages"][0]["content"]
+            if "<claim>" in content:  # the judge: a claim about the wrong subject is denied
+                text = "NO" if "notice" in content.split("<claim>")[1] else "YES"
+            else:
+                text = "The liability cap is 12 million dollars [E1]."
+            return SimpleNamespace(
+                content=[SimpleNamespace(text=text)],
+                usage=SimpleNamespace(input_tokens=1, output_tokens=1),
+            )
+
+    ok = Engine(index, llm=LLMReasoner(Judging(""), "m"), options=Options(judge=True)).ask(
+        "What is the liability cap for Service Osprey-208?"
+    )
+    assert "12 million" in ok["answer"]
+
+    class Mislabel(Judging):
+        def _create(self, **kw: Any) -> Any:
+            content = kw["messages"][0]["content"]
+            if "<claim>" in content:
+                return super()._create(**kw)
+            return SimpleNamespace(
+                content=[SimpleNamespace(text="The notice period is 12 million dollars [E1].")],
+                usage=SimpleNamespace(input_tokens=1, output_tokens=1),
+            )
+
+    bad = Engine(index, llm=LLMReasoner(Mislabel(""), "m"), options=Options(judge=True)).ask(
+        "What is the liability cap for Service Osprey-208?"
+    )
+    assert bad["status"] == "not_found"
+    assert any(r["action"] == "removed (judge)" for r in bad["verification"]["repairs"])

@@ -870,6 +870,9 @@ class Options:
     synthesize: bool = False  # one LLM pass that merges subtask findings into one answer
     knowledge: bool = True  # reuse validated answers from earlier sessions (governed memory)
     strict: bool = True  # re-cite under-cited claims, remove claims the evidence does not support
+    judge: bool = (
+        False  # the LLM checks each claim against its cited evidence (also on with synthesize)
+    )
 
     @classmethod
     def fine_slicing(cls) -> Options:
@@ -1313,6 +1316,29 @@ class LLMReasoner:
 
     # -- verification, coverage and positional passes (M5, M6) ----------------------------------------
 
+    JUDGE = (
+        "You check one claim against the quoted evidence. Answer YES only if the evidence states "
+        "the claim, including what each number refers to. Answer NO if the evidence is about a "
+        "different subject, party or clause, or does not state it. Reply with YES or NO only."
+    )
+
+    def judge(self, claim: str, evidence: str) -> bool:
+        """True if the model says ``evidence`` supports ``claim`` (an entailment check)."""
+        msg = self.client.beta.messages.create(
+            model=self.model,
+            max_tokens=8,
+            system=self.JUDGE,
+            messages=[
+                {
+                    "role": "user",
+                    "content": f"<evidence>{evidence}</evidence>\n<claim>{claim}</claim>{self.suffix}",
+                }
+            ],
+        )
+        text = "".join(getattr(b, "text", "") for b in getattr(msg, "content", []))
+        text = re.sub(r"<think>.*?(</think>|$)", "", text, flags=re.S | re.I).strip().upper()
+        return text.startswith("YES")
+
     def synthesize(self, question: str, findings: list[Finding]) -> Finding:
         """Merge subtask findings into one answer, keeping their [E#] citations, adding nothing."""
         parts = "\n".join(f"- {f.text}" for f in findings if not f.not_found)
@@ -1391,6 +1417,40 @@ def verify(
         "unsupported": unsupported,
         "invalid_citations": sorted(set(invalid)),
     }
+
+
+def judge_finding(
+    f: Finding,
+    items: dict[str, Evidence],
+    index: DocIndex,
+    llm: LLMReasoner,
+    log: list[dict[str, str]],
+) -> Finding:
+    """Ask the model whether each cited claim is stated by its evidence; drop the ones it denies.
+
+    Catches what number-and-ID checks cannot: a right number attached to the wrong subject.
+    Costs one short model call per claim.
+    """
+    if f.not_found:
+        return f
+    kept: list[str] = []
+    cited: list[str] = []
+    for sentence in split_sentences(f.text.replace('" [', '"[')) or [f.text]:
+        cites = [c for c in _CITE.findall(sentence) if c in items]
+        if not cites:
+            kept.append(sentence)
+            continue
+        evidence = " ".join(index.slices[items[c].idx].text for c in cites)[:3000]
+        if llm.judge(_CITE.sub("", sentence).strip(), evidence):
+            kept.append(sentence)
+            cited += cites
+        else:
+            log.append({"action": "removed (judge)", "claim": sentence[:200]})
+    if not cited:
+        return Finding(NOT_FOUND, [], True, f.model, f.conflict, f.usage)
+    return Finding(
+        " ".join(kept).strip(), list(dict.fromkeys(cited)), False, f.model, f.conflict, f.usage
+    )
 
 
 def _names_all(
@@ -1844,6 +1904,12 @@ class Engine:
             ]
             for sub, f in zip(subtasks, findings, strict=True):
                 sub["finding"], sub["not_found"] = f.text, f.not_found
+        if (self.opts.judge or self.opts.synthesize) and self.llm is not None:
+            findings = [
+                judge_finding(f, all_items, self.index, self.llm, repairs) for f in findings
+            ]
+            for sub, f in zip(subtasks, findings, strict=True):
+                sub["finding"], sub["not_found"] = f.text, f.not_found
         verification = verify(findings, all_items, self.index, rewritten)
         verification["repairs"] = repairs
         t = tick("verify", t)
@@ -1868,6 +1934,7 @@ class Engine:
             # aggregation model: one answer from the subtask findings, kept only if it verifies
             t = time.perf_counter()
             merged = self.llm.synthesize(rewritten, findings)
+            merged = judge_finding(merged, all_items, self.index, self.llm, repairs)
             check = verify([merged], all_items, self.index, rewritten)
             worse = len(check["unsupported"]) > len(verification["unsupported"]) or bool(
                 check["invalid_citations"]
@@ -2430,11 +2497,47 @@ def _natural(name: str) -> list[object]:
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", name)]
 
 
-def ocr_available() -> bool:
-    """True if the OCR tools are installed (``pdftoppm`` from Poppler and ``tesseract``)."""
+def _find_tool(name: str, env: str) -> str | None:
+    """Locate an OCR tool: the ``env`` variable, PATH, then the usual Windows install folders."""
+    import glob
     import shutil
 
-    return bool(shutil.which("pdftoppm") and shutil.which("tesseract"))
+    if os.environ.get(env) and Path(os.environ[env]).exists():
+        return os.environ[env]
+    found = shutil.which(name)
+    if found:
+        return found
+    if os.name == "nt":
+        local = os.environ.get("LOCALAPPDATA", "")
+        patterns = {
+            "tesseract": [
+                r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+                r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+                local + r"\Programs\Tesseract-OCR\tesseract.exe",
+            ],
+            "pdftoppm": [
+                r"C:\Program Files\poppler*\Library\bin\pdftoppm.exe",
+                r"C:\Program Files\poppler*\bin\pdftoppm.exe",
+                local + r"\Microsoft\WinGet\Packages\*oppler*\poppler*\Library\bin\pdftoppm.exe",
+            ],
+        }
+        for pattern in patterns.get(name, []):
+            hits = glob.glob(pattern)
+            if hits:
+                return hits[0]
+    return None
+
+
+def ocr_tools() -> tuple[str, str] | None:
+    """Paths of (pdftoppm, tesseract), or None. Override with RM3_PDFTOPPM / RM3_TESSERACT."""
+    pdftoppm = _find_tool("pdftoppm", "RM3_PDFTOPPM")
+    tesseract = _find_tool("tesseract", "RM3_TESSERACT")
+    return (pdftoppm, tesseract) if pdftoppm and tesseract else None
+
+
+def ocr_available() -> bool:
+    """True if the OCR tools (Poppler's ``pdftoppm`` and ``tesseract``) can be found."""
+    return ocr_tools() is not None
 
 
 def ocr_pdf(data: bytes, pages: Sequence[int] | None = None, lang: str = "eng") -> dict[int, str]:
@@ -2445,6 +2548,10 @@ def ocr_pdf(data: bytes, pages: Sequence[int] | None = None, lang: str = "eng") 
     import subprocess
     import tempfile
 
+    tools = ocr_tools()
+    if tools is None:
+        raise RuntimeError("OCR needs Poppler (pdftoppm) and Tesseract; see docs/RM3.md")
+    pdftoppm, tesseract = tools
     out: dict[int, str] = {}
     with tempfile.TemporaryDirectory(prefix="rm3-ocr-") as tmp:
         pdf = Path(tmp) / "in.pdf"
@@ -2452,7 +2559,7 @@ def ocr_pdf(data: bytes, pages: Sequence[int] | None = None, lang: str = "eng") 
         numbered: list[tuple[int, Path]] = []
         if pages is None:
             subprocess.run(
-                ["pdftoppm", "-r", "200", "-png", str(pdf), str(Path(tmp) / "pg")],
+                [pdftoppm, "-r", "200", "-png", str(pdf), str(Path(tmp) / "pg")],
                 check=True,
                 capture_output=True,
                 timeout=1800,
@@ -2464,7 +2571,7 @@ def ocr_pdf(data: bytes, pages: Sequence[int] | None = None, lang: str = "eng") 
                 prefix = Path(tmp) / f"p{n}"
                 subprocess.run(
                     [
-                        "pdftoppm",
+                        pdftoppm,
                         "-r",
                         "200",
                         "-png",
@@ -2484,7 +2591,7 @@ def ocr_pdf(data: bytes, pages: Sequence[int] | None = None, lang: str = "eng") 
         for n, image in numbered:
             if image.exists():
                 done = subprocess.run(
-                    ["tesseract", str(image), "stdout", "-l", lang],
+                    [tesseract, str(image), "stdout", "-l", lang],
                     capture_output=True,
                     timeout=600,
                     text=True,
@@ -3916,6 +4023,8 @@ def _print_result(r: dict[str, Any], verbose: bool) -> None:
     for rep in v.get("repairs", []):
         if rep["action"] == "removed":
             print(f"   - removed (not in any evidence): {rep['claim']}")
+        elif rep["action"] == "removed (judge)":
+            print(f"   - removed (the model judged it unsupported by its evidence): {rep['claim']}")
         else:
             print(f"   ~ re-cited to {rep['to']}: {rep['claim']}")
     for claim in v.get("unsupported", []):
@@ -3996,6 +4105,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Merge multi-part answers with one extra LLM call (kept only if it verifies)",
     )
     ap.add_argument(
+        "--judge",
+        action="store_true",
+        help="The LLM checks each claim against its cited evidence (one short call per claim)",
+    )
+    ap.add_argument(
         "--no-knowledge",
         action="store_true",
         help="Do not reuse or store validated answers across sessions",
@@ -4003,9 +4117,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument(
         "--ocr",
         action="store_true",
-        default=os.environ.get("RM3_OCR") == "1",
-        help="Read scanned PDF pages with Tesseract (needs pdftoppm and tesseract)",
+        help="Require OCR for scanned pages (it is used automatically when Tesseract is installed)",
     )
+    ap.add_argument("--no-ocr", action="store_true", help="Never run OCR")
     ap.add_argument("--parallel", type=int, default=4, help="Subtasks answered at once (LLM)")
     ap.add_argument(
         "--embed",
@@ -4073,7 +4187,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
-    store = Store(args.store, ocr=args.ocr)
+    store = Store(args.store, ocr=not args.no_ocr and os.environ.get("RM3_OCR", "auto") != "0")
     if args.ocr and not ocr_available():
         print(
             "note: --ocr needs pdftoppm (Poppler) and tesseract on PATH; continuing without OCR",
@@ -4099,6 +4213,7 @@ def _run(args: argparse.Namespace) -> int:
             extra = {"vectors": vectors, "embedder": embedder}
         opts = Options(
             synthesize=args.synthesize,
+            judge=args.judge,
             knowledge=not args.no_knowledge,
             parallel=max(1, args.parallel),
         )
