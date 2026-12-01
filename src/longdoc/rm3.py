@@ -723,6 +723,11 @@ def make_task(text: str, index: DocIndex) -> Task:
 _LIST_OF = re.compile(r"^(?P<head>.*?\b(?:for|of|about))\s+(?P<items>[^,]+(?:,[^,]+)+)$", re.I)
 _WH = re.compile(r"\b(which|what|who|whom|whose|when|where|why|how)\b", re.I)
 _TOC_LINE = re.compile(r"(?:\.\s?){6,}\s*\d+")
+_INSTRUCTION = re.compile(
+    r"^(?:answer|reply|respond|give|state|say|start|begin|keep|be|use|cite|quote|explain\s+briefly|"
+    r"please\s+answer)\b(?!.*\b(?:what|which|who|when|where|why|how)\b)",
+    re.I,
+)
 _ENUM_Q = re.compile(r"\b(all|every|each|list|enumerate)\b", re.I)
 _CHAIN_Q = re.compile(r"\b(directly or|indirectly|through other|via other|transitively)\b", re.I)
 _IDENT = re.compile(r"\b[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+\b|\b[A-Z][A-Z0-9]{2,}\d*\b")
@@ -795,6 +800,13 @@ def decompose(question: str) -> list[str]:
     if not q:
         return []
     parts = [p.strip() for p in re.split(r"\?\s*|;\s+", q) if p.strip()]
+    # "... ? Answer Yes or No first." is an instruction for the question before it, not a task
+    instructions = [p for p in parts if _INSTRUCTION.match(p)]
+    parts = [p for p in parts if not _INSTRUCTION.match(p)] or parts
+    if instructions and parts is not instructions:
+        note = " ".join(s.rstrip(".") + "." for s in instructions)
+    else:
+        note = ""
     out: list[str] = []
     for part in parts:
         lm = _LIST_OF.match(part)
@@ -831,7 +843,8 @@ def decompose(question: str) -> list[str]:
             out += fixed
         else:
             out.append(part)
-    return [s if s.endswith("?") else s + "?" for s in out][:6]
+    tasks = [s if s.endswith("?") else s + "?" for s in out][:6]
+    return [f"{s} {note}" for s in tasks] if note else tasks
 
 
 # -- retrieval, rerank and bridging ----------------------------------------------------------------

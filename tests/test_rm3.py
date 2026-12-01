@@ -1341,3 +1341,15 @@ def test_table_of_contents_lines_rank_below_the_text() -> None:
     idx = DocIndex.build("t", "t", doc)
     top = retrieve(idx, make_task("conclusion on limitation", idx), 5)[0]
     assert "dismissed" in idx.slices[top.idx].text
+
+
+def test_trailing_instructions_stay_with_their_question() -> None:
+    from longdoc.rm3 import decompose
+
+    assert decompose("Will Google help me? Answer Yes or No first.") == [
+        "Will Google help me? Answer Yes or No first."
+    ]
+    assert decompose("What is the term and what is the fee? Answer briefly.") == [
+        "What is the term? Answer briefly.",
+        "what is the fee? Answer briefly.",
+    ]
