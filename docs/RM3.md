@@ -213,6 +213,54 @@ Small samples (one seed, 15 real questions): the direction is clear, the exact r
 Strict mode meets the targets by construction for what it checks (numbers and IDs); it cannot
 detect a correct number attached to the wrong subject (see the synthesis note above).
 
+## v1.3: automatic OCR, claim judge, larger samples
+
+### OCR on Windows (used automatically once installed)
+
+RM3 runs OCR on scanned pages whenever Tesseract and Poppler can be found, with no flag needed.
+It looks on PATH and in the usual install folders (`C:\Program Files\Tesseract-OCR`,
+`C:\Program Files\poppler*`, WinGet's package folder). Install, then open a new terminal:
+
+```powershell
+winget install --id UB-Mannheim.TesseractOCR
+winget install --id oschwartz10612.Poppler
+```
+
+If `winget` cannot find a package, download Tesseract from https://github.com/UB-Mannheim/tesseract/wiki
+and Poppler from https://github.com/oschwartz10612/poppler-windows/releases. You can also point RM3 at
+the programs with `RM3_TESSERACT=C:\...\tesseract.exe` and `RM3_PDFTOPPM=C:\...\pdftoppm.exe`.
+`--no-ocr` (or `RM3_OCR=0`) turns OCR off.
+
+### Claim judge (`--judge`, also on with `--synthesize`): implemented, not effective with Phi-3.5
+
+The LLM receives each claim with the passage it cites and must answer YES/NO. The mechanism works
+(tests), but on the real wrong-subject case ("the general liability cap is three times the fees",
+where the passage is about the data-protection cap) **Phi-3.5 answered YES**. A small model cannot
+reliably tell subjects apart, so this limit stays open for small local models. A stronger model may
+do better; that has not been tested. In the same run strict mode also removed a correct claim (the
+data-protection cap), so strict mode can cost completeness.
+
+### Larger sample: 20 rounds, built-in engine (360 planted questions)
+
+| | traditional | fine_slicing | rm3 |
+|---|---:|---:|---:|
+| all | 299/360 | 271/360 | **360/360** |
+| multi-hop | 2/40 | 0/40 | **40/40** |
+| unanswerable (declined) | 0/20 | 20/20 | **20/20** |
+| two facts in one question | 38/40 | 0/40 | 40/40 |
+| follow-up (memory) | 19/20 | 11/20 | 20/20 |
+| contradiction | 20/20 | 20/20 | 20/20 |
+| single needles | 220/220 | 220/220 | 220/220 |
+| citation precision | 0.41 | 0.91 | **1.00** |
+| context tokens | 2,760 | 624 | **182** |
+| latency p50 / p95 | 3 / 7 ms | 1 / 2 ms | 7 / 29 ms |
+
+These planted questions come from a generator written alongside RM3, so they show that the
+mechanisms work as designed, not general accuracy. The 15 human-written questions remain the
+realistic check (12/15 with Phi-3.5 and strict mode).
+
+Phi-3.5 over 3 rounds: running; results will be added here.
+
 ## Limits
 
 * Without an LLM, ordering cannot change answers (the extractive engine is order-independent),
