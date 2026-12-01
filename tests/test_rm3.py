@@ -1178,3 +1178,15 @@ def test_claims_naming_an_id_need_evidence_with_that_id(index: DocIndex) -> None
     assert good["supported"] == 1
     wrong = verify([Finding("Heron-553 has 45 days [E2].", ["E2"], False, "m")], items, index)
     assert wrong["supported"] == 0  # E2 does not mention Heron-553
+
+
+def test_strict_repair_cites_two_passages_for_a_two_hop_claim(index: DocIndex) -> None:
+    llm = LLMReasoner(
+        FakeLLM(
+            "Project Kestrel-417, under code VX-5312, has a budget of 57 million dollars [E2]."
+        ),
+        "m",
+    )
+    r = Engine(index, llm=llm).ask("What is the approved budget for Project Kestrel-417?")
+    assert "57 million" in r["answer"] and r["status"] == "answered"
+    assert len(r["citations"]) >= 2 and not r["verification"]["unsupported"]

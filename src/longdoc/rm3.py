@@ -1404,6 +1404,40 @@ def _names_all(
     return all(code in low for code in codes)
 
 
+def _backing_set(
+    nums: set[str],
+    codes: set[str],
+    items: dict[str, Evidence],
+    index: DocIndex,
+    nums_of: Callable[[str], set[str]],
+    limit: int = 3,
+) -> list[str]:
+    """Smallest set of evidence (greedy, at most ``limit``) whose numbers and identifiers cover
+    the claim. Two-hop claims ("Project X, under code Y, has budget Z") need two passages.
+    """
+    chosen: list[str] = []
+    need_nums, need_codes = set(nums), set(codes)
+
+    def text(e: str) -> str:
+        sl = index.slices[items[e].idx]
+        return f"{sl.heading} {sl.text}".lower()
+
+    while (need_nums or need_codes) and len(chosen) < limit:
+        best, gain = None, 0
+        for e in items:
+            if e in chosen:
+                continue
+            g = len(need_nums & nums_of(e)) * 2 + sum(c in text(e) for c in need_codes)
+            if g > gain:
+                best, gain = e, g
+        if best is None:
+            return []
+        chosen.append(best)
+        need_nums -= nums_of(best)
+        need_codes = {c for c in need_codes if c not in text(best)}
+    return chosen if not need_nums and not need_codes else []
+
+
 def repair_finding(
     f: Finding,
     items: dict[str, Evidence],
@@ -1442,12 +1476,17 @@ def repair_finding(
             kept.append(sentence)
             cited += cites
             continue
-        backing = [e for e in items if nums <= nums_of(e) and _names_all(codes, [e], items, index)]
-        if backing:
-            fixed = _CITE.sub("", sentence).rstrip(" .") + f" [{backing[0]}]."
-            log.append({"action": "re-cited", "claim": sentence[:200], "to": backing[0]})
+        backing = _backing_set(nums, codes, items, index, nums_of)
+        if backing:  # one passage, or a few that together state the claim (multi-hop)
+            fixed = (
+                _CITE.sub("", sentence).rstrip(" .")
+                + " "
+                + "".join(f"[{e}]" for e in backing)
+                + "."
+            )
+            log.append({"action": "re-cited", "claim": sentence[:200], "to": ",".join(backing)})
             kept.append(fixed)
-            cited.append(backing[0])
+            cited += backing
         else:
             log.append({"action": "removed", "claim": sentence[:200]})
     text = (
