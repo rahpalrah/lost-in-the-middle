@@ -1911,7 +1911,7 @@ class SessionMemory:
 
 
 # Bump when a change alters answers: saved answers from an older engine are not reused.
-ENGINE_VERSION = "1.5.4"
+ENGINE_VERSION = "1.5.5"
 
 
 class KnowledgeBase:

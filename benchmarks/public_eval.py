@@ -556,12 +556,207 @@ def run_legalbench(data: Path, n: int, llm: LLMReasoner | None, seed: int) -> di
     return {"n": len(rows), "results": results}
 
 
+# -- Lost in the Middle on your own PDF ---------------------------------------------------------
+
+_CHARS_PER_TOKEN = 4.0  # rough; used for window sizes and for spotting silent truncation
+
+
+def _window(
+    pages: list[tuple[int | None, str]], start: int, chars: int
+) -> list[tuple[int | None, str]]:
+    """Consecutive pages from ``start`` until ``chars`` characters (last page cut to fit)."""
+    out, size, i = [], 0, start
+    while size < chars and i < len(pages):
+        num, text = pages[i]
+        room = chars - size
+        out.append((num, text[:room]))
+        size += min(len(text), room)
+        i += 1
+    return out
+
+
+def _plant(window: list[tuple[int | None, str]], depth: float, fact: str) -> list[str]:
+    """Insert ``fact`` as its own paragraph at ``depth`` (0..1) of the window, at a boundary."""
+    texts = [t for _, t in window]
+    total = sum(len(t) for t in texts) or 1
+    target, acc = depth * total, 0
+    for k, t in enumerate(texts):
+        if acc + len(t) >= target or k == len(texts) - 1:
+            cut = max(0, min(len(t), int(target - acc)))
+            # move to the nearest sentence or line end so no sentence is split
+            m = re.search(r"[.!?\n]\s", t[cut:])
+            cut = cut + m.end() if m and depth < 1 else (len(t) if depth >= 1 else cut)
+            texts[k] = f"{t[:cut].rstrip()}\n\n{fact}\n\n{t[cut:].lstrip()}".strip()
+            break
+        acc += len(t)
+    return texts
+
+
+def _full_context_answer(llm: LLMReasoner, text: str, question: str) -> tuple[str, int]:
+    msg = llm.client.beta.messages.create(
+        model=llm.model,
+        max_tokens=60,
+        system="Answer the question using only the document. Answer in a few words.",
+        messages=[
+            {
+                "role": "user",
+                "content": f"<document>\n{text}\n</document>\n\nQuestion: {question}{llm.suffix}\nAnswer:",
+            }
+        ],
+    )
+    usage = getattr(msg, "usage", None)
+    seen = int(getattr(usage, "input_tokens", 0) or 0)
+    return "".join(getattr(b, "text", "") for b in msg.content), seen
+
+
+def run_lim_pdf(
+    pdf: Path,
+    n: int,
+    llm: LLMReasoner | None,
+    seed: int,
+    windows: list[int],
+    depths: list[float],
+    qa: Path | None = None,
+) -> dict[str, Any]:
+    """Lost in the middle on any PDF: accuracy by the answer's depth inside a window of the PDF.
+
+    For each window size (tokens) and depth (0 = start, 1 = end) it builds ``n`` windows of
+    consecutive pages and places the answer at that depth, then asks three systems:
+
+    * the model reading the whole window (where the lost-in-the-middle dip shows, if any);
+    * RM3 with the same model over the same window;
+    * RM3 without a model.
+
+    Answers are either planted facts (default: one unique made-up sentence per case, real text
+    around it) or, with ``--qa``, questions you checked with ``draft-qa`` (status keep/fixed):
+    the window is then built so the real answer page sits at the depth.
+
+    A full-context answer whose prompt the model server reports as much shorter than sent was
+    silently truncated (common with Ollama's default context); such cases are counted under
+    ``truncated`` and excluded from accuracy, because truncation looks like a middle dip.
+    """
+    from longdoc.loaders import load_document
+
+    doc = load_document(pdf)
+    pages = [(p.number, p.text) for p in doc.pages if p.text.strip()]
+    if not pages:
+        raise SystemExit(f"no text in {pdf} (scanned? ingest it with OCR first)")
+    rng = random.Random(seed)
+    checked: list[dict[str, Any]] = []
+    if qa is not None:
+        checked = [
+            d
+            for d in json.loads(qa.read_text("utf-8"))
+            if d.get("status") in ("keep", "fixed") and d.get("page") is not None
+        ]
+        if not checked:
+            raise SystemExit(f"{qa}: no drafts marked keep/fixed with a page")
+    page_at = {num: k for k, (num, _) in enumerate(pages)}
+
+    def case(w_tokens: int, depth: float, i: int) -> tuple[list[str], str, list[str]]:
+        chars = int(w_tokens * _CHARS_PER_TOKEN)
+        if checked:
+            item = checked[(i + int(depth * 97)) % len(checked)]
+            k = page_at.get(item["page"])
+            if k is None:
+                raise SystemExit(f"page {item['page']} of a draft is not in {pdf}")
+            # pages before the answer page fill depth * window, the rest come after it
+            before, size, j = [], 0, k - 1
+            while j >= 0 and size < depth * chars:
+                before.insert(0, pages[j])
+                size += len(pages[j][1])
+                j -= 1
+            win = before + _window(pages, k, max(1, chars - size))
+            return [t for _, t in win], item["question"], [str(x) for x in item["expect"]]
+        code = f"{rng.choice('ABCDEFGHJKLMNPQRSTUVWXYZ')}{rng.choice('ABCDEFGHJKLMNPQRSTUVWXYZ')}-{rng.randint(1000, 9999)}"
+        amount = f"{rng.randint(11, 98)},{rng.randint(100, 999)}"
+        fact = f"The registry fee recorded for matter {code} was Rs. {amount}."
+        start = rng.randrange(0, max(1, len(pages) - 1))
+        win = _window(pages, start, chars)
+        if sum(len(t) for _, t in win) < 0.8 * chars:  # ran off the end: start earlier
+            win = _window(pages, 0, chars)
+        q = f"What was the registry fee recorded for matter {code}?"
+        return _plant(win, depth, fact), q, [amount, amount.replace(",", "")]
+
+    rows: list[dict[str, Any]] = []
+    matrix: dict[str, dict[str, Any]] = {}
+    for w in windows:
+        for d in depths:
+            cases = [case(w, d, i) for i in range(n)]
+            systems: dict[str, Callable[[list[str], str], tuple[str, int]]] = {
+                "RM3 (extractive)": lambda texts, q: (
+                    Engine(
+                        DocIndex.build("w", "w", Document.from_pages(texts)),
+                        options=Options(passes="off"),
+                    ).ask(q)["answer"],
+                    0,
+                )
+            }
+            if llm is not None:
+                systems[f"full context + {llm.name}"] = lambda texts, q: _full_context_answer(
+                    llm, "\n\n".join(texts), q
+                )
+                systems[f"RM3 + {llm.name}"] = lambda texts, q: (
+                    Engine(
+                        DocIndex.build("w", "w", Document.from_pages(texts)),
+                        llm=llm,
+                        options=Options(passes="off"),
+                    ).ask(q)["answer"],
+                    0,
+                )
+            for name, fn in systems.items():
+                oks, lat, truncated = [], [], 0
+                for texts, q, gold in cases:
+                    t0 = time.perf_counter()
+                    try:
+                        ans, seen = fn(texts, q)
+                    except Exception as exc:  # e.g. the window does not fit the model
+                        print(f"  ! {name} {w} tok depth {d}: {exc}", file=sys.stderr)
+                        truncated += 1
+                        continue
+                    lat.append((time.perf_counter() - t0) * 1000)
+                    sent = sum(len(x) for x in texts) / _CHARS_PER_TOKEN
+                    if seen and seen < 0.6 * sent:
+                        truncated += 1
+                        continue
+                    oks.append(hit(ans, gold))
+                row = summary(f"{name} | {w} tok | depth {d:.0%}", oks, lat)
+                row.update(system_name=name, window=w, depth=d, truncated=truncated)
+                rows.append(row)
+                show([row])
+                matrix.setdefault(f"{name} @ {w} tok", {})[f"{d:.0%}"] = (
+                    f"{row['correct']}/{row['n']}" + (f" ({truncated} cut)" if truncated else "")
+                )
+    print("\nAccuracy by answer depth (truncated cases excluded):")
+    heads = [f"{d:.0%}" for d in depths]
+    print(f"  {'system @ window':<52}" + "".join(f"{h:>14}" for h in heads))
+    for key, cells in matrix.items():
+        print(f"  {key:<52}" + "".join(f"{cells.get(h, '-'):>14}" for h in heads))
+    if any(r["truncated"] for r in rows):
+        print(
+            "\n  Some full-context prompts were cut by the model server. For Ollama raise the "
+            "context (a model built with num_ctx, or OLLAMA_CONTEXT_LENGTH) and re-run.",
+            file=sys.stderr,
+        )
+    return {
+        "pdf": pdf.name,
+        "pages": len(pages),
+        "mode": "checked questions" if checked else "planted facts",
+        "n_per_cell": n,
+        "windows_tokens": windows,
+        "depths": depths,
+        "results": rows,
+        "matrix": matrix,
+    }
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument(
-        "task", choices=["lim", "hotpot", "musique", "ruler", "legalbench", "cuad", "ablation"]
+        "task",
+        choices=["lim", "lim-pdf", "hotpot", "musique", "ruler", "legalbench", "cuad", "ablation"],
     )
     ap.add_argument("--data", type=Path)
     ap.add_argument("--pdf", type=Path)
@@ -577,12 +772,25 @@ def main() -> int:
         help="llama.cpp window. Phi-3.5 switches to long-context RoPE above 4096, which changes answers",
     )
     ap.add_argument("--out", type=Path)
+    ap.add_argument("--windows", default="4000,16000", help="lim-pdf window sizes in tokens")
+    ap.add_argument("--depths", default="0,0.25,0.5,0.75,1", help="lim-pdf answer depths, 0..1")
+    ap.add_argument("--qa", type=Path, help="lim-pdf: draft-qa file with checked questions")
     ap.add_argument("--lengths", default="2000,8000,32000", help="ruler haystack sizes in words")
     args = ap.parse_args()
     llm = make_llm(args.llm, model=args.model, n_ctx=args.n_ctx) if args.llm != "none" else None
     t0 = time.time()
     if args.task == "lim":
         res = run_lim(args.data, args.n, llm, args.seed)
+    elif args.task == "lim-pdf":
+        res = run_lim_pdf(
+            args.data,
+            args.n,
+            llm,
+            args.seed,
+            [int(x) for x in args.windows.split(",")],
+            [float(x) for x in args.depths.split(",")],
+            args.qa,
+        )
     elif args.task == "hotpot":
         res = run_hotpot(args.data, args.n, llm, args.seed)
     elif args.task == "musique":

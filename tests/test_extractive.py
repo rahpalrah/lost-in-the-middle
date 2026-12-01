@@ -239,3 +239,17 @@ def test_make_client_returns_the_right_types(monkeypatch: pytest.MonkeyPatch) ->
     assert isinstance(make_client("openai", api_key="x"), OpenAIClient)
     with pytest.raises(ConfigurationError, match="model_path"):
         make_client("local")
+
+
+def test_indian_legal_abbreviations_do_not_end_sentences() -> None:
+    from longdoc.extractive import split_sentences
+
+    assert split_sentences("The fee was Rs. 45,678. It was paid in 3 years. Next.") == [
+        "The fee was Rs. 45,678.",
+        "It was paid in 3 years.",
+        "Next.",
+    ]
+    assert split_sentences("In State of Kerala v. Ramesh, see W.P. No. 12. Done.") == [
+        "In State of Kerala v. Ramesh, see W.P. No. 12.",
+        "Done.",
+    ]
