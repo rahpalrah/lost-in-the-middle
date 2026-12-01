@@ -1227,3 +1227,13 @@ def test_judge_removes_claims_the_model_says_its_evidence_does_not_state(index: 
     )
     assert bad["status"] == "not_found"
     assert any(r["action"] == "removed (judge)" for r in bad["verification"]["repairs"])
+
+
+def test_draft_questions_need_checking() -> None:
+    from longdoc.rm3 import draft_questions
+
+    idx = DocIndex.build("d", "d", Document.from_pages(PAGES))
+    drafts = draft_questions(idx, None, 4)
+    assert drafts and all(
+        d["status"] == "unchecked" and d["expect"][0] in d["passage"] for d in drafts
+    )

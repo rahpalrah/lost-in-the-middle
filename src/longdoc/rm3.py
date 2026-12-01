@@ -2435,6 +2435,70 @@ def list_matches(
     }
 
 
+# -- drafting a question set for a person to check ----------------------------------------------
+
+
+def draft_questions(index: DocIndex, llm: Any, n: int, seed: int = 0) -> list[dict[str, Any]]:
+    """Draft question/answer pairs spread across the collection, each with its source passage.
+
+    Drafts are ``"status": "unchecked"``; only pairs a person marks "keep" or "fixed" count in bench.
+    """
+    rng = random.Random(seed)
+    by_source: dict[str, list[int]] = defaultdict(list)
+    for i, sl in enumerate(index.slices):
+        if _NUM.search(sl.text) and _words(sl.text) > 25:
+            by_source[sl.source].append(i)
+    picks: list[int] = []
+    while len(picks) < n and any(by_source.values()):
+        for src in list(by_source):
+            if by_source[src] and len(picks) < n:
+                picks.append(by_source[src].pop(rng.randrange(len(by_source[src]))))
+    drafts = []
+    for i in picks:
+        sl = index.slices[i]
+        question = answer = ""
+        if llm is not None:
+            try:
+                msg = llm.client.beta.messages.create(
+                    model=llm.model,
+                    max_tokens=120,
+                    system="Write ONE factual question this passage answers and the short answer copied "
+                    "from it. Reply exactly as:\nQ: <question>\nA: <answer>",
+                    messages=[
+                        {
+                            "role": "user",
+                            "content": f"<passage>{sl.text[:2500]}</passage>{llm.suffix}",
+                        }
+                    ],
+                )
+                text = "".join(getattr(b, "text", "") for b in msg.content)
+                text = re.sub(r"<think>.*?(</think>|$)", "", text, flags=re.S | re.I)
+                mq, ma = re.search(r"Q:\s*(.+)", text), re.search(r"A:\s*(.+)", text)
+                question, answer = (
+                    (mq.group(1).strip() if mq else ""),
+                    (ma.group(1).strip() if ma else ""),
+                )
+            except Exception:  # fall back to a fill-in question
+                question = answer = ""
+        if not question or not answer:
+            sents = re.split(r"(?<=[.!?])\s+", sl.text)
+            sentence = next((x for x in sents if _NUM.search(x)), sl.text)
+            answer = _NUM.findall(sentence)[0]
+            question = 'Fill in the blank: "' + sentence.replace(answer, "____", 1)[:300] + '"'
+        drafts.append(
+            {
+                "question": question,
+                "expect": [answer],
+                "status": "unchecked",
+                "source": sl.source,
+                "page": sl.page,
+                "slice_id": sl.id,
+                "passage": sl.text[:600],
+            }
+        )
+    return drafts
+
+
 # -- LLM factory -------------------------------------------------------------------------------------
 
 
@@ -3477,6 +3541,8 @@ def run_gold_qa(
 ) -> dict[str, Any]:
     """Accuracy on your own questions: [{"question": ..., "expect": ["..."] or [["a","b"],...]}]."""
     items = json.loads(Path(qa_file).read_text("utf-8"))
+    if any("status" in it for it in items):  # a draft set: only checked pairs count
+        items = [it for it in items if it.get("status") in ("keep", "fixed", "checked")]
     index = DocIndex.build("gold", name, document)
     cases = []
     for it in items:
@@ -4159,6 +4225,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--any", action="store_true", help="Match slices with any of the words")
     p.add_argument("--limit", type=int, default=50, help="Groups to print (all go to --json)")
     p.add_argument("--json", action="store_true")
+    p = sub.add_parser("draft-qa", help="Draft questions with answers for a person to check")
+    p.add_argument("source")
+    p.add_argument("--n", type=int, default=120)
+    p.add_argument("--out", default="qa_draft.json")
     p = sub.add_parser("chat", help="Interactive questions with session memory")
     p.add_argument("source")
     p = sub.add_parser("serve", help="Web page + HTTP API")
@@ -4219,6 +4289,14 @@ def _run(args: argparse.Namespace) -> int:
         )
         return Engine(index, llm=llm, profile=profile, options=opts, **extra)
 
+    if args.cmd == "draft-qa":
+        drafts = draft_questions(_load_index(store, args.source), llm, args.n)
+        Path(args.out).write_text(json.dumps(drafts, indent=1, ensure_ascii=False), "utf-8")
+        print(
+            f"wrote {len(drafts)} drafts to {args.out}. Check each against its passage: set status to "
+            f'"keep" or fix it and set "fixed"; unchecked ones are ignored by bench --qa.'
+        )
+        return 0
     if args.cmd == "graph":
         index = _load_index(store, args.source)
         g = index.graph()
