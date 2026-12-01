@@ -621,9 +621,10 @@ def run_lim_pdf(
     """Lost in the middle on any PDF: accuracy by the answer's depth inside a window of the PDF.
 
     For each window size (tokens) and depth (0 = start, 1 = end) it builds ``n`` windows of
-    consecutive pages and places the answer at that depth, then asks three systems:
+    consecutive pages and places the answer at that depth, then asks:
 
     * the model reading the whole window (where the lost-in-the-middle dip shows, if any);
+    * traditional RAG (top chunks by similarity) with the same model, and without a model;
     * RM3 with the same model over the same window;
     * RM3 without a model.
 
@@ -684,17 +685,25 @@ def run_lim_pdf(
         for d in depths:
             cases = [case(w, d, i) for i in range(n)]
             systems: dict[str, Callable[[list[str], str], tuple[str, int]]] = {
+                "traditional RAG (extractive)": lambda texts, q: (
+                    traditional("\n\n".join(texts)).ask(q).text,
+                    0,
+                ),
                 "RM3 (extractive)": lambda texts, q: (
                     Engine(
                         DocIndex.build("w", "w", Document.from_pages(texts)),
                         options=Options(passes="off"),
                     ).ask(q)["answer"],
                     0,
-                )
+                ),
             }
             if llm is not None:
                 systems[f"full context + {llm.name}"] = lambda texts, q: _full_context_answer(
                     llm, "\n\n".join(texts), q
+                )
+                systems[f"traditional RAG + {llm.name}"] = lambda texts, q: (
+                    traditional("\n\n".join(texts), llm.client, llm.model).ask(q).text,
+                    0,
                 )
                 systems[f"RM3 + {llm.name}"] = lambda texts, q: (
                     Engine(

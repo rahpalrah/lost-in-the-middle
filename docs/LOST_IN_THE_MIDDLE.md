@@ -8,8 +8,11 @@ merged Supreme Court judgments) and checks whether RM3 avoids it.
 
 1. Cuts the PDF into **windows** of consecutive pages, of the sizes you choose (in tokens).
 2. Places one answer at a known **depth** of each window: 0% (start), 25%, 50%, 75%, 100% (end).
-3. Asks three systems the question:
+3. Asks five systems the question:
    * **full context**: the model reads the whole window, the setting where the dip appears;
+   * **traditional RAG + model**: the top chunks by similarity (about 6,000 characters) go to
+     the model, the usual RAG setup;
+   * **traditional RAG (extractive)**: the same retrieval, no model;
    * **RM3 + model**: RM3 selects a few passages from the same window and the model answers;
    * **RM3 (extractive)**: no model, a baseline that cannot be lost in the middle.
 4. Prints accuracy for every system, window and depth, with 95% confidence intervals.
@@ -68,6 +71,11 @@ python benchmarks/public_eval.py lim-pdf --data "C:/Users/rahul/Downloads/archiv
 `--n 20` gives 20 cases per depth: 100 questions per system and window. Use `--depths` to
 choose other depths (default `0,0.25,0.5,0.75,1`) and `--seed` for a different sample.
 
+A planted fact carries a unique code, so any keyword search finds it: on a 53-page contract
+both traditional RAG and RM3 (without a model) found it 10/10 at every depth, in 2,000- and
+8,000-token windows. Planted facts therefore test whether *reading the whole window* loses the
+middle; they cannot tell traditional RAG and RM3 apart. Real questions (step 4) can.
+
 ## Step 4: your own checked questions (stronger evidence)
 
 Planted facts are standard but artificial. Real questions make the result convincing:
@@ -98,6 +106,9 @@ Accuracy by answer depth (truncated cases excluded):
 * Compare the middle columns (25–75%) of **full context** with its edges (0%, 100%): a lower
   middle, beyond the confidence intervals in the JSON, is the lost-in-the-middle effect.
 * Compare **RM3**'s row across depths: flat means RM3 is not affected by where the answer is.
+* Compare **traditional RAG** with **RM3**: both send the model a short prompt, so both should
+  be flatter than full context; the difference between them is how often retrieval finds the
+  answer at all, and whether the answer survives in the model's reply.
 * Any `(k cut)` in a cell means the model's context was too small for that window: raise it
   (step 2) and re-run before drawing conclusions.
 * With `--n 20`, differences under about 5 of 20 are within noise; use `--n 50` for a paper.
