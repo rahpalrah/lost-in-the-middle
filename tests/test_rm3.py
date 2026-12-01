@@ -1386,3 +1386,16 @@ def test_two_line_party_names_keep_their_order_and_the_case_number_verifies() ->
         "Why was the writ petition dismissed for laches, and in which case?"
     )
     assert "6667" in r["answer"] and r["verification"]["unsupported"] == []
+
+
+def test_small_model_citation_styles_are_repaired() -> None:
+    from longdoc.rm3 import normalize_citations as n
+
+    assert n("Yes, it requires consent. [E1]") == "Yes, it requires consent [E1]."
+    assert n("Yes, you need permission. (E2)") == "Yes, you need permission [E2]."
+    assert n("No (E4 and E5).") == "No [E4][E5]."
+    assert n("Pay in 30 days [E2]. Then stop.") == "Pay in 30 days [E2]. Then stop."
+    llm = LLMReasoner(FakeLLM("Yes, the cap is 12 million dollars. (E1)"), "fake")
+    idx = DocIndex.build("c", "c", Document.from_text("The liability cap is 12 million dollars."))
+    r = Engine(idx, llm=llm).ask("Is there a liability cap?")
+    assert r["status"] == "answered" and r["answer"].startswith("Yes")

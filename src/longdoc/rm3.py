@@ -1451,6 +1451,21 @@ def _detect_conflict(task: Task, scored: list[Any], index: DocIndex) -> dict[str
     return None
 
 
+def normalize_citations(text: str) -> str:
+    """Repair the citation styles small models write, so no supported claim is lost.
+
+    ``(E2)``, ``(E2, E3)``, ``[E2, E3]`` and ``E2`` become ``[E2]``-style citations, and a
+    citation written after the full stop (``... content. [E1]``) moves back into its sentence.
+    """
+
+    def brackets(m: re.Match[str]) -> str:
+        return "".join(f"[{e}]" for e in re.findall(r"E\d+", m.group(0)))
+
+    text = re.sub(r"[(\[]\s*E\d+(?:(?:\s*[,;&]\s*|\s+)(?:and\s+)?E\d+)*\s*[)\]]", brackets, text)
+    text = re.sub(r"(?<![\[\w])E(\d+)\b(?!\])", r"[E\1]", text)
+    return re.sub(r"([.!?])((?:\s*\[E\d+\])+)(?=\s|$)", r"\2\1", text)
+
+
 class LLMReasoner:
     """Asks a language model to answer from the focused evidence, with [E#] citations."""
 
@@ -1510,6 +1525,7 @@ class LLMReasoner:
         text = re.split(r"</?(?:evidence|question|verified_memory|objective)>", text, maxsplit=1)[
             0
         ].strip()
+        text = normalize_citations(text)
         usage = getattr(msg, "usage", None)
         valid = {it.eid for it in items}
         cited = [e for e in dict.fromkeys(_CITE.findall(text)) if e in valid]
@@ -1890,7 +1906,7 @@ class SessionMemory:
 
 
 # Bump when a change alters answers: saved answers from an older engine are not reused.
-ENGINE_VERSION = "1.5.2"
+ENGINE_VERSION = "1.5.3"
 
 
 class KnowledgeBase:
