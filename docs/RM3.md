@@ -383,6 +383,17 @@ Two causes of the earlier gap:
 
 With both fixes RM3 + Phi is level with giving Phi the whole contract (difference 2/60, well within the intervals), while keeping citations and verification. The remaining 10 RM3 misses are Phi's own wrong verdicts; none is caused by RM3 changing a correct answer.
 
+### HotpotQA re-run after the v1.5 fixes (Phi-3.5, n_ctx 4096, 40 questions)
+
+| System | Correct |
+|---|---|
+| Traditional RAG + Phi | 24/40 (0.45–0.74) |
+| RM3 + Phi | 23/40 (0.42–0.72) |
+| Traditional RAG, extractive | 20/40 (0.35–0.65) |
+| RM3, extractive | 16/40 (0.26–0.55) |
+
+Level with traditional RAG when a model writes the answer (RM3 was 21/40 before); RM3 is about 2.7x slower here because it makes more model calls.
+
 ### Whole-document mode (v1.5)
 
 With an LLM, a document of at most `full_context_chars` (default 12,000, CLI `--full-context-chars`, 0 = off) is now given to the model whole, in document order, with RM3's selected evidence keeping its ids for citations and verification. Retrieval is only used when the document does not fit, which is where it wins (RULER above). This removes the LegalBench and Lost-in-the-Middle losses by construction for documents that fit; the re-run is pending.
