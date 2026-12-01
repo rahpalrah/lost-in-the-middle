@@ -355,6 +355,24 @@ HotpotQA (n=40):
 
 RM3 retrieved both supporting paragraphs more often (32/40 vs 22/40), but with Phi the difference in answers is within the confidence intervals.
 
+LegalBench consumer-contracts QA (60 Yes/No questions): full contract + Phi 49/60 (0.70–0.89); RM3 + Phi 24/60 (0.29–0.53). This run predates the whole-document mode (see below), so RM3 gave Phi only retrieved passages of contracts that fit in its window anyway.
+
+MuSiQue (30 questions, 2–4 hops): traditional RAG 6/30 extractive and 6/30 with Phi; RM3 5/30 extractive and 4/30 with Phi. RM3 retrieved every supporting paragraph more often (9/30 vs 5/30), but no difference in answers is measurable at n=30.
+
+RULER (10 cases per cell, v1.4 code):
+
+| Task | Words | Traditional | RM3 | Traditional + Phi | RM3 + Phi |
+|---|---|---|---|---|---|
+| single needle | 2000 / 8000 | 10 / 10 | 10 / 10 | 10 / 10 | 10 / 10 |
+| multi-key | 2000 / 8000 | 10 / 10 | 10 / 10 | 10 / 10 | 9 / 9 |
+| multi-value | 2000 / 8000 | 0 / 0 | 10 / 10 | 2 / 0 | 10 / 10 |
+| multi-query | 2000 / 8000 | 0 / 0 | 10 / 10 | 0 / 0 | 7 / 10 |
+| variable tracing | 2000 / 8000 | 0 / 0 | 10 / 10 | 2 / 0 | 10 / 10 |
+
+### Whole-document mode (v1.5)
+
+With an LLM, a document of at most `full_context_chars` (default 12,000, CLI `--full-context-chars`, 0 = off) is now given to the model whole, in document order, with RM3's selected evidence keeping its ids for citations and verification. Retrieval is only used when the document does not fit, which is where it wins (RULER above). This removes the LegalBench and Lost-in-the-Middle losses by construction for documents that fit; the re-run is pending.
+
 
 ### Not done here
 
