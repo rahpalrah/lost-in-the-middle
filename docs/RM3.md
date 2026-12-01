@@ -278,6 +278,60 @@ Over more rounds the single-run 100% citation precision settles at 0.97 (just un
 target), and RM3 missed 2 single-fact questions that traditional RAG got (the "33.3 pp depth
 variation" is those 2 misses at one depth with 3 samples each). Unsupported claims stayed at 0%.
 
+## Public benchmarks and ablations (v1.4)
+
+Harness: `benchmarks/public_eval.py` (tasks `lim`, `hotpot`, `musique`, `ruler`, `legalbench`, `cuad`,
+`ablation`). Scores are lenient (normalised gold answer contained in the answer) with Wilson 95% CIs.
+All runs below are on a 4-core CPU; "extractive" means no LLM.
+
+### Ablations (planted suite, 10 seeds, 180 questions per variant)
+
+| Variant | Correct | 95% CI | What broke |
+|---|---|---|---|
+| full RM3 | 180/180 | 0.98–1.00 | – |
+| − decomposition | 160 | 0.84–0.93 | multi-needle 0/20 |
+| − bridging | 160 | 0.84–0.93 | multi-hop 0/20 |
+| − memory | 173 | 0.92–0.98 | follow-ups 3/10 |
+| − PACO / − compression / − graph / − coverage loop / − strict | 180 each | – | no measurable effect on this suite |
+| fine slicing | 133 | 0.67–0.80 | context fragments |
+
+Decomposition, bridging and memory are needed; the other mechanisms are unproven here.
+
+### Public datasets, extractive
+
+| Benchmark | n | Traditional RAG | RM3 | Note |
+|---|---|---|---|---|
+| HotpotQA distractor (non yes/no) | 500 | **52.8%** (48.4–57.1) | 20.0% (16.7–23.7) | both gold paragraphs retrieved: RM3 371 vs 339 |
+| MuSiQue-Ans (2–4 hops) | 500 | **22.0%** (18.6–25.8) | 7.0% (5.1–9.6) | all gold paragraphs retrieved: RM3 152 vs 116; RM3 w/o bridging 4.8% |
+| CUAD (clause in evidence) | 1,244 | **84.2%** (82.0–86.1) | 71.9% (69.3–74.3) | clause quoted in answer 595 vs 84 |
+| Lost in the Middle (NQ, 20 docs) | 200/pos | ~14%, flat | 11–13%, flat | no positional effect for either |
+| RULER single / multi-key needle, 2k–32k words | 30/cell | 100% | 100% | |
+| RULER multi-value, multi-query, variable tracking | 30/cell | 0% | 0% | extractive answers return one sentence |
+
+Reading: RM3 retrieves the supporting passages **more** often than traditional RAG on both multi-hop sets,
+but its short quoted answers lose under the lenient containment metric, which favours long answers
+(traditional RAG returns several passages verbatim). This is a measurement confound plus a real weakness:
+RM3 does not yet return all values for "list all" style questions (use `list` mode for those).
+
+### With Phi-3.5-mini (local)
+
+PHI_RESULTS
+
+### Not done here
+
+* **Strong model**: no Anthropic tests by the owner's rule; no OpenAI credit.
+* **Qwen3**: run on your own PC with Ollama, e.g.
+
+      python benchmarks/public_eval.py hotpot --data dev.jsonl --n 100 --llm ollama --model qwen3:4b-instruct-2507-q4_K_M --out hotpot_qwen.json
+      python benchmarks/public_eval.py musique --data musique_dev.jsonl --n 100 --llm ollama --model qwen3:4b-instruct-2507-q4_K_M
+      python benchmarks/public_eval.py legalbench --data consumer_contracts_qa_test.tsv --n 100 --llm ollama --model qwen3:4b-instruct-2507-q4_K_M
+
+* **Human-checked judgments**: `python rm3rag.py draft-qa judgments.pdf --n 120` writes drafts with
+  passages; mark each `keep`/`fixed`, then `bench judgments.pdf --qa qa_draft.json`.
+
+**Conclusion so far:** publishable as an ablation study and an honest negative result. The evidence does
+not support "RM3 beats traditional RAG" on public benchmarks.
+
 ## Limits
 
 * Without an LLM, ordering cannot change answers (the extractive engine is order-independent),
