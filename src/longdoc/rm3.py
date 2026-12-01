@@ -1289,6 +1289,10 @@ class LLMReasoner:
         text = "".join(getattr(b, "text", "") for b in getattr(msg, "content", [])).strip()
         # reasoning models (Qwen3, DeepSeek-R1) may prepend <think>...</think>; keep only the answer
         text = re.sub(r"<think>.*?(</think>|$)", "", text, flags=re.S | re.I).strip()
+        # small models sometimes echo the prompt; nothing after an echoed tag is an answer
+        text = re.split(r"</?(?:evidence|question|verified_memory|objective)>", text, maxsplit=1)[
+            0
+        ].strip()
         usage = getattr(msg, "usage", None)
         valid = {it.eid for it in items}
         cited = [e for e in dict.fromkeys(_CITE.findall(text)) if e in valid]
@@ -1367,7 +1371,14 @@ def verify(
             bad = [c for c in cites if c not in items]
             invalid += bad
             cited_numbers = numbers_of(cites)
-            if cites and not bad and nums <= cited_numbers:
+            codes = {c.lower() for c in _CODE.findall(sentence)}
+            cited_text = " ".join(
+                f"{index.slices[items[c].idx].heading} {index.slices[items[c].idx].text}".lower()
+                for c in cites
+                if c in items
+            )
+            ids_ok = all(code in cited_text for code in codes)
+            if cites and not bad and nums <= cited_numbers and ids_ok:
                 supported += 1
             elif cites and not bad and nums <= context_numbers:
                 under_cited.append(sentence[:200])
@@ -1380,6 +1391,17 @@ def verify(
         "unsupported": unsupported,
         "invalid_citations": sorted(set(invalid)),
     }
+
+
+def _names_all(
+    codes: set[str], eids: Sequence[str], items: dict[str, Evidence], index: DocIndex
+) -> bool:
+    """True if the cited evidence, taken together, names every identifier in ``codes``."""
+    low = " ".join(
+        f"{index.slices[items[e].idx].heading} {index.slices[items[e].idx].text}".lower()
+        for e in eids
+    )
+    return all(code in low for code in codes)
 
 
 def repair_finding(
@@ -1414,12 +1436,13 @@ def repair_finding(
             kept.append(sentence)
             cited += cites
             continue
+        codes = {c.lower() for c in _CODE.findall(sentence)}
         have: set[str] = set().union(*(nums_of(c) for c in cites)) if cites else set()
-        if cites and nums <= have:
+        if cites and nums <= have and _names_all(codes, cites, items, index):
             kept.append(sentence)
             cited += cites
             continue
-        backing = [e for e in items if nums <= nums_of(e)]
+        backing = [e for e in items if nums <= nums_of(e) and _names_all(codes, [e], items, index)]
         if backing:
             fixed = _CITE.sub("", sentence).rstrip(" .") + f" [{backing[0]}]."
             log.append({"action": "re-cited", "claim": sentence[:200], "to": backing[0]})

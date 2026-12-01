@@ -1155,3 +1155,26 @@ def test_entity_graph_links_entities_stated_together(
     doc.write_text("\n\n".join(PAGES))
     assert rm3.main(["--store", str(tmp_path / "s"), "graph", str(doc), "Kestrel-417"]) == 0
     assert "--is managed under the internal code--> VX-5312" in capsys.readouterr().out
+
+
+def test_echoed_prompt_is_cut_from_llm_answers(index: DocIndex) -> None:
+    llm = LLMReasoner(
+        FakeLLM("The cap is 12 million dollars [E1]. <evidence> [E2] (p. 1) other text 99 [E2]"),
+        "m",
+    )
+    r = Engine(index, llm=llm).ask("What is the liability cap for Service Osprey-208?")
+    assert "<evidence>" not in r["answer"] and "99" not in r["answer"]
+
+
+def test_claims_naming_an_id_need_evidence_with_that_id(index: DocIndex) -> None:
+    from longdoc.rm3 import Finding, verify
+
+    heron = next(i for i, s in enumerate(index.slices) if "Heron-553 is 45" in s.text)
+    other = next(
+        i for i, s in enumerate(index.slices) if "Heron-553" not in s.text and "45" not in s.text
+    )
+    items = {"E1": Evidence("E1", heron, "", 1, "x"), "E2": Evidence("E2", other, "", 1, "x")}
+    good = verify([Finding("Heron-553 has 45 days [E1].", ["E1"], False, "m")], items, index)
+    assert good["supported"] == 1
+    wrong = verify([Finding("Heron-553 has 45 days [E2].", ["E2"], False, "m")], items, index)
+    assert wrong["supported"] == 0  # E2 does not mention Heron-553
