@@ -369,6 +369,20 @@ RULER (10 cases per cell, v1.4 code):
 | multi-query | 2000 / 8000 | 0 / 0 | 10 / 10 | 0 / 0 | 7 / 10 |
 | variable tracing | 2000 / 8000 | 0 / 0 | 10 / 10 | 2 / 0 | 10 / 10 |
 
+### LegalBench re-run after the v1.5 fixes (Phi-3.5, 60 questions)
+
+| System | n_ctx 8192 | n_ctx 4096 |
+|---|---|---|
+| Full contract + Phi | 49/60 (0.70–0.89) | **52/60** (0.76–0.93) |
+| RM3 + Phi | 29/60 (0.36–0.61) | **50/60** (0.72–0.91) |
+
+Two causes of the earlier gap:
+
+1. **RM3 bugs (fixed in v1.5.1–1.5.4):** a trailing instruction ("Answer Yes or No first.") became its own subtask; citations written as `(E2)` or after the full stop were not recognised, so correct claims were removed; and strict repair dropped the uncited opening "Yes/No" sentence, keeping only the cited explanation after it.
+2. **Model configuration:** with a window above 4,096 tokens llama.cpp runs Phi-3.5 with its long-context RoPE factors. That changes its answers even on short prompts: deterministically, questions answered correctly at 4,096 became NOT FOUND at 8,192 under RM3's cite-or-NOT-FOUND prompt, while the "Yes or No only" baseline was barely affected. Every LegalBench contract fits in 4,096 tokens, so 4,096 is the fair setting; `public_eval.py` now defaults to it. The earlier Phi Lost-in-the-Middle and HotpotQA runs used 8,192 and likely understate RM3.
+
+With both fixes RM3 + Phi is level with giving Phi the whole contract (difference 2/60, well within the intervals), while keeping citations and verification. The remaining 10 RM3 misses are Phi's own wrong verdicts; none is caused by RM3 changing a correct answer.
+
 ### Whole-document mode (v1.5)
 
 With an LLM, a document of at most `full_context_chars` (default 12,000, CLI `--full-context-chars`, 0 = off) is now given to the model whole, in document order, with RM3's selected evidence keeping its ids for citations and verification. Retrieval is only used when the document does not fit, which is where it wins (RULER above). This removes the LegalBench and Lost-in-the-Middle losses by construction for documents that fit; the re-run is pending.

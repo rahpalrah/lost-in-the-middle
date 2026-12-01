@@ -271,7 +271,9 @@ def eval_multihop(rows: list[dict[str, Any]], llm: LLMReasoner | None) -> dict[s
             lat.append(ms)
         row = summary(name, oks, lat)
         row["both_supporting_paragraphs_in_context"] = f"{sum(both)}/{len(both)}"
-        row["answer_words_median"] = sorted(words)[len(words) // 2]  # the lenient metric favours long answers
+        row["answer_words_median"] = sorted(words)[
+            len(words) // 2
+        ]  # the lenient metric favours long answers
         results.append(row)
         show([row])
     return {"n": len(rows), "results": results}
@@ -371,7 +373,34 @@ def run_ablation(pdf: Path, seeds: int) -> dict[str, Any]:
 
 # -- RULER-style synthetic tasks ------------------------------------------------------------------
 
-_WORDS = ["amber", "birch", "cobalt", "delta", "ember", "falcon", "garnet", "harbor", "indigo", "jasper", "kestrel", "lumen", "maple", "nickel", "onyx", "pepper", "quartz", "raven", "saffron", "tundra", "umber", "violet", "willow", "xenon", "yarrow", "zephyr"]
+_WORDS = [
+    "amber",
+    "birch",
+    "cobalt",
+    "delta",
+    "ember",
+    "falcon",
+    "garnet",
+    "harbor",
+    "indigo",
+    "jasper",
+    "kestrel",
+    "lumen",
+    "maple",
+    "nickel",
+    "onyx",
+    "pepper",
+    "quartz",
+    "raven",
+    "saffron",
+    "tundra",
+    "umber",
+    "violet",
+    "willow",
+    "xenon",
+    "yarrow",
+    "zephyr",
+]
 
 
 def _haystack(paras: list[str], words: int, rng: random.Random) -> list[str]:
@@ -541,7 +570,12 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--llm", default="none")
     ap.add_argument("--model")
-    ap.add_argument("--n-ctx", type=int, default=8192)
+    ap.add_argument(
+        "--n-ctx",
+        type=int,
+        default=4096,
+        help="llama.cpp window. Phi-3.5 switches to long-context RoPE above 4096, which changes answers",
+    )
     ap.add_argument("--out", type=Path)
     ap.add_argument("--lengths", default="2000,8000,32000", help="ruler haystack sizes in words")
     args = ap.parse_args()
