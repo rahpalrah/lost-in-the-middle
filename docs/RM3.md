@@ -259,7 +259,24 @@ These planted questions come from a generator written alongside RM3, so they sho
 mechanisms work as designed, not general accuracy. The 15 human-written questions remain the
 realistic check (12/15 with Phi-3.5 and strict mode).
 
-Phi-3.5 over 3 rounds: running; results will be added here.
+### Phi-3.5 over 3 rounds (54 planted questions)
+
+| | traditional | rm3 |
+|---|---:|---:|
+| all | 34/54 | **52/54** |
+| multi-hop | 0/6 | **6/6** |
+| two facts in one question | 0/6 | **6/6** |
+| contradiction | 0/3 | **3/3** |
+| unanswerable | 0/3 | **3/3** |
+| follow-up | 1/3 | **3/3** |
+| single needles | 33/33 | 31/33 |
+| citation precision | 0.85 | 0.97 |
+| unsupported claims | - | 0% |
+| latency p50 | 20.6 s | **8.3 s** |
+
+Over more rounds the single-run 100% citation precision settles at 0.97 (just under the 98%
+target), and RM3 missed 2 single-fact questions that traditional RAG got (the "33.3 pp depth
+variation" is those 2 misses at one depth with 3 samples each). Unsupported claims stayed at 0%.
 
 ## Limits
 
