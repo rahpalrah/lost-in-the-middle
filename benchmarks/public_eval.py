@@ -5,6 +5,10 @@ Datasets (download them yourself; see docs/RM3.md "Public benchmarks"):
 * ``lim``: Lost in the Middle (Liu et al. 2023), NQ-Open with 20 documents, gold document at
   position 0/4/9/14/19 (``qa_data/20_total_documents/nq-open-20_total_documents_gold_at_*.jsonl.gz``).
 * ``hotpot``: HotpotQA distractor dev set as JSON lines (10 paragraphs, 2 supporting).
+* ``musique``: MuSiQue-Ans dev JSON lines (2-4 hops, 20 paragraphs).
+* ``ruler``: RULER-style needle/multi-key/multi-value/multi-query/variable-tracking tasks, generated
+  over HotpotQA paragraphs as filler (``--data`` = the HotpotQA file, ``--lengths`` in words).
+* ``legalbench``: LegalBench ``consumer_contracts_qa`` test.tsv (Yes/No over terms of service; LLM only).
 * ``cuad``: CUAD v1 ``test.json`` (SQuAD format; 102 contracts, 41 clause questions each).
 * ``ablation``: the planted-fact suite with each RM3 mechanism switched off in turn.
 
@@ -186,7 +190,33 @@ def run_hotpot(data: Path, n: int, llm: LLMReasoner | None, seed: int) -> dict[s
     rows = [json.loads(line) for line in data.read_text("utf-8").splitlines()]
     rng = random.Random(seed)
     rows = [r for r in rows if r["answer"].lower() not in ("yes", "no")]  # extractive QA only
-    rows = rng.sample(rows, min(n, len(rows)))
+    return eval_multihop(rng.sample(rows, min(n, len(rows))), llm)
+
+
+def run_musique(data: Path, n: int, llm: LLMReasoner | None, seed: int) -> dict[str, Any]:
+    """MuSiQue-Ans dev: 2-4 hop questions over 20 paragraphs, converted to the HotpotQA shape."""
+    raw = [json.loads(line) for line in data.read_text("utf-8").splitlines()]
+    rows = []
+    for r in raw:
+        ps = r["paragraphs"]
+        rows.append(
+            {
+                "question": r["question"],
+                "answer": r["answer"],
+                "aliases": r.get("answer_aliases", []),
+                "hops": len(r["question_decomposition"]),
+                "context": {
+                    "title": [x["title"] for x in ps],
+                    "sentences": [[x["paragraph_text"]] for x in ps],
+                },
+                "supporting_facts": {"title": [x["title"] for x in ps if x["is_supporting"]]},
+            }
+        )
+    rng = random.Random(seed)
+    return eval_multihop(rng.sample(rows, min(n, len(rows))), llm)
+
+
+def eval_multihop(rows: list[dict[str, Any]], llm: LLMReasoner | None) -> dict[str, Any]:
 
     def text_of(r: dict[str, Any]) -> str:
         ctx = r["context"]
@@ -235,7 +265,7 @@ def run_hotpot(data: Path, n: int, llm: LLMReasoner | None, seed: int) -> dict[s
         oks, both, lat = [], [], []
         for r in rows:
             (ans, heads), ms = timed(lambda r=r, fn=fn: fn(r))  # type: ignore[arg-type,return-value]
-            oks.append(hit(ans, [r["answer"]]))
+            oks.append(hit(ans, [r["answer"], *r.get("aliases", [])]))
             both.append(gold_titles(r) <= heads)
             lat.append(ms)
         row = summary(name, oks, lat)
@@ -337,11 +367,171 @@ def run_ablation(pdf: Path, seeds: int) -> dict[str, Any]:
     return {"seeds": seeds, "questions_per_variant": len(rows["full RM3"]["all"]), "results": out}
 
 
+# -- RULER-style synthetic tasks ------------------------------------------------------------------
+
+_WORDS = ["amber", "birch", "cobalt", "delta", "ember", "falcon", "garnet", "harbor", "indigo", "jasper", "kestrel", "lumen", "maple", "nickel", "onyx", "pepper", "quartz", "raven", "saffron", "tundra", "umber", "violet", "willow", "xenon", "yarrow", "zephyr"]
+
+
+def _haystack(paras: list[str], words: int, rng: random.Random) -> list[str]:
+    out, total = [], 0
+    while total < words:
+        p = rng.choice(paras)
+        out.append(p)
+        total += len(p.split())
+    return out
+
+
+def _ruler_case(
+    task: str, paras: list[str], words: int, rng: random.Random
+) -> tuple[str, str, list[str]]:
+    hay = _haystack(paras, words, rng)
+
+    def key() -> str:
+        return f"{rng.choice(_WORDS)}-{rng.choice(_WORDS)}-{rng.randrange(100, 999)}"
+
+    def num() -> str:
+        return str(rng.randrange(1_000_000, 9_999_999))
+
+    needles: list[str]
+    if task == "niah_single":
+        k, v = key(), num()
+        needles, q, gold = (
+            [f"The special magic number for {k} is: {v}."],
+            f"What is the special magic number for {k}?",
+            [v],
+        )
+    elif task == "niah_multikey":
+        k, v = key(), num()
+        needles = [f"The special magic number for {k} is: {v}."] + [
+            f"The special magic number for {key()} is: {num()}." for _ in range(3)
+        ]
+        q, gold = f"What is the special magic number for {k}?", [v]
+    elif task == "niah_multivalue":
+        k = key()
+        vals = [num() for _ in range(4)]
+        needles = [f"One of the special magic numbers for {k} is: {v}." for v in vals]
+        q, gold = f"What are all the special magic numbers for {k}?", vals
+    elif task == "niah_multiquery":
+        ks = [key() for _ in range(4)]
+        vals = [num() for _ in range(4)]
+        needles = [
+            f"The special magic number for {k} is: {v}." for k, v in zip(ks, vals, strict=True)
+        ]
+        q, gold = "What are the special magic numbers for " + ", ".join(ks) + "?", vals
+    else:  # vt: variable tracking, a 4-step chain plus a distractor chain
+        v = num()
+        names = [f"VAR_{rng.choice(_WORDS).upper()}{i}" for i in range(4)]
+        other = [f"VAR_{rng.choice(_WORDS).upper()}{i + 10}" for i in range(2)]
+        needles = [f"{names[0]} = {v}."] + [f"{names[i]} = {names[i - 1]}." for i in range(1, 4)]
+        needles += [f"{other[0]} = {num()}.", f"{other[1]} = {other[0]}."]
+        q, gold = (
+            f"Which variables are assigned the value {v}, directly or through other variables?",
+            names,
+        )
+    slots = sorted(rng.sample(range(len(hay) + 1), len(needles)))
+    for off, (pos, nd) in enumerate(zip(slots, needles, strict=True)):  # keep chain order
+        hay.insert(pos + off, nd)
+    return "\n\n".join(hay), q, gold
+
+
+def run_ruler(
+    data: Path, n: int, llm: LLMReasoner | None, seed: int, lengths: list[int]
+) -> dict[str, Any]:
+    """RULER-style (Hsieh et al. 2024) retrieval and tracing tasks; a case is correct only if ALL values appear."""
+    rows = [json.loads(line) for line in data.read_text("utf-8").splitlines()]
+    paras = [" ".join(s) for r in rows[:2000] for s in r["context"]["sentences"]]
+    tasks = ["niah_single", "niah_multikey", "niah_multivalue", "niah_multiquery", "vt"]
+    systems: dict[str, Callable[[str, str], str]] = {
+        "traditional RAG (extractive)": lambda t, q: traditional(t).ask(q).text,
+        "RM3 (extractive)": lambda t, q: Engine(
+            DocIndex.build("r", "r", Document.from_text(t))
+        ).ask(q)["answer"],
+    }
+    if llm is not None:
+        systems[f"traditional RAG + {llm.name}"] = lambda t, q: (
+            traditional(t, llm.client, llm.model).ask(q).text
+        )
+        systems[f"RM3 + {llm.name}"] = lambda t, q: Engine(
+            DocIndex.build("r", "r", Document.from_text(t)), llm=llm, options=Options(passes="off")
+        ).ask(q)["answer"]
+    results = []
+    for words in lengths:
+        for task in tasks:
+            rng = random.Random(f"{seed}-{task}-{words}")
+            cases = [_ruler_case(task, paras, words, rng) for _ in range(n)]
+            for name, fn in systems.items():
+                oks, lat = [], []
+                for text, q, gold in cases:
+                    ans, ms = timed(lambda text=text, q=q, fn=fn: fn(text, q))
+                    oks.append(all(g.lower() in ans.lower() for g in gold))
+                    lat.append(ms)
+                row = summary(f"{name} | {task} | {words} words", oks, lat)
+                row.update(task=task, words=words, method=name)
+                results.append(row)
+                show([row])
+    return {"n_per_cell": n, "lengths_words": lengths, "results": results}
+
+
+# -- LegalBench consumer_contracts_qa ---------------------------------------------------------------
+
+
+def run_legalbench(data: Path, n: int, llm: LLMReasoner | None, seed: int) -> dict[str, Any]:
+    """LegalBench consumer_contracts_qa: Yes/No questions about real terms of service. Needs an LLM."""
+    import csv
+
+    csv.field_size_limit(10**9)
+    with open(data, encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh, delimiter="\t"))
+    rows = random.Random(seed).sample(rows, min(n, len(rows)))
+    if llm is None:
+        raise SystemExit("legalbench needs --llm (the answers are Yes/No judgements)")
+
+    def yes_no(text: str) -> str:
+        m = re.search(r"\b(yes|no)\b", text.lower())
+        return m.group(1) if m else ""
+
+    def full(r: dict[str, str]) -> str:
+        msg = llm.client.beta.messages.create(
+            model=llm.model,
+            max_tokens=8,
+            system="Answer the question about the contract with Yes or No only.",
+            messages=[
+                {
+                    "role": "user",
+                    "content": f"Contract:\n{r['contract']}\n\nQuestion: {r['question']}{llm.suffix}\nAnswer:",
+                }
+            ],
+        )
+        return "".join(getattr(b, "text", "") for b in msg.content)
+
+    def rm3(r: dict[str, str]) -> str:
+        res = Engine(
+            DocIndex.build("c", "c", Document.from_text(r["contract"])),
+            llm=llm,
+            options=Options(passes="off"),
+        ).ask(r["question"] + " Answer Yes or No first.")
+        return str(res["answer"])
+
+    results = []
+    for name, fn in {f"full-context LLM ({llm.name})": full, f"RM3 + {llm.name}": rm3}.items():
+        oks, lat = [], []
+        for r in rows:
+            ans, ms = timed(lambda r=r, fn=fn: fn(r))
+            oks.append(yes_no(ans) == r["answer"].strip().lower())
+            lat.append(ms)
+        row = summary(name, oks, lat)
+        results.append(row)
+        show([row])
+    return {"n": len(rows), "results": results}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    ap.add_argument("task", choices=["lim", "hotpot", "cuad", "ablation"])
+    ap.add_argument(
+        "task", choices=["lim", "hotpot", "musique", "ruler", "legalbench", "cuad", "ablation"]
+    )
     ap.add_argument("--data", type=Path)
     ap.add_argument("--pdf", type=Path)
     ap.add_argument("--n", type=int, default=200)
@@ -351,6 +541,7 @@ def main() -> int:
     ap.add_argument("--model")
     ap.add_argument("--n-ctx", type=int, default=8192)
     ap.add_argument("--out", type=Path)
+    ap.add_argument("--lengths", default="2000,8000,32000", help="ruler haystack sizes in words")
     args = ap.parse_args()
     llm = make_llm(args.llm, model=args.model, n_ctx=args.n_ctx) if args.llm != "none" else None
     t0 = time.time()
@@ -358,6 +549,13 @@ def main() -> int:
         res = run_lim(args.data, args.n, llm, args.seed)
     elif args.task == "hotpot":
         res = run_hotpot(args.data, args.n, llm, args.seed)
+    elif args.task == "musique":
+        res = run_musique(args.data, args.n, llm, args.seed)
+    elif args.task == "ruler":
+        lengths = [int(x) for x in args.lengths.split(",")]
+        res = run_ruler(args.data, args.n, llm, args.seed, lengths)
+    elif args.task == "legalbench":
+        res = run_legalbench(args.data, args.n, llm, args.seed)
     elif args.task == "cuad":
         res = run_cuad(args.data, args.n, args.seed)
     else:
