@@ -1358,3 +1358,31 @@ def test_trailing_instructions_stay_with_their_question() -> None:
         "What is the term? Answer briefly.",
         "what is the fee? Answer briefly.",
     ]
+
+
+_J3 = """IN THE SUPREME COURT OF INDIA
+CIVIL APPEAL NO. 6667 OF 2023
+THE MUNICIPAL CORPORATION
+OF GREATER MUMBAI & ORS        ...APPELLANT(S)
+VERSUS
+CENTURY TEXTILES AND INDUSTRIES LIMITED & ORS.  ...RESPONDENT(S)
+J U D G M E N T
+A. Delay and Laches in filing the Writ Petition
+The writ petition was filed after 61 years and is dismissed for delay and laches."""
+
+
+def test_two_line_party_names_keep_their_order_and_the_case_number_verifies() -> None:
+    from longdoc.rm3 import case_title
+
+    assert case_title(_J3) == (
+        "THE MUNICIPAL CORPORATION OF GREATER MUMBAI & Ors. v. "
+        "CENTURY TEXTILES AND INDUSTRIES LIMITED & Ors. (Civil Appeal No. 6667 of 2023)"
+    )
+    idx = DocIndex.build("j3", "m.pdf", Document.from_pages([_J1, _J3]))
+    llm = LLMReasoner(
+        FakeLLM("It was filed after 61 years, in Civil Appeal No. 6667 of 2023 [E1]."), "fake"
+    )
+    r = Engine(idx, llm=llm, options=Options(full_context_chars=0)).ask(
+        "Why was the writ petition dismissed for laches, and in which case?"
+    )
+    assert "6667" in r["answer"] and r["verification"]["unsupported"] == []

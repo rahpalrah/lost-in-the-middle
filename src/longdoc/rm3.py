@@ -355,7 +355,7 @@ _CASE_NO = re.compile(
 )
 
 
-def _party(lines: list[str]) -> str:
+def _party(lines: list[str], reverse: bool = False) -> str:
     """The party name from the lines next to VERSUS, without '...Appellant(s)' and numbering."""
     out: list[str] = []
     for line in lines:
@@ -372,7 +372,7 @@ def _party(lines: list[str]) -> str:
         out.append(line)
         if len(out) == 2:
             break
-    name = " ".join(out)
+    name = " ".join(reversed(out) if reverse else out)  # lines above VERSUS were read upwards
     name = re.sub(r"\s*&\s*ors?\.?$|\s+and\s+(?:others|anr)\.?$", " & Ors.", name, flags=re.I)
     return name[:90].strip()
 
@@ -384,7 +384,7 @@ def case_title(page_text: str) -> str | None:
         return None
     before = [ln.strip() for ln in page_text[: m.start()].splitlines() if ln.strip()][-4:]
     after = [ln.strip() for ln in page_text[m.end() :].splitlines() if ln.strip()][:4]
-    left, right = _party(list(reversed(before))), _party(after)
+    left, right = _party(list(reversed(before)), reverse=True), _party(after)
     if not left or not right:
         return None
     title = f"{left} v. {right}"
@@ -1595,7 +1595,9 @@ def verify(
         for c in eids:
             if c in items:
                 sl = index.slices[items[c].idx]
-                out |= _numbers(f"{sl.text} {sl.heading} {sl.page or ''}")
+                out |= _numbers(
+                    f"{sl.text} {sl.heading} {sl.page or ''} {index.case_of(items[c].idx)}"
+                )
         return out
 
     context_numbers = numbers_of(list(items))
@@ -1613,7 +1615,8 @@ def verify(
             cited_numbers = numbers_of(cites)
             codes = {c.lower() for c in _CODE.findall(sentence)}
             cited_text = " ".join(
-                f"{index.slices[items[c].idx].heading} {index.slices[items[c].idx].text}".lower()
+                f"{index.case_of(items[c].idx)} {index.slices[items[c].idx].heading} "
+                f"{index.slices[items[c].idx].text}".lower()
                 for c in cites
                 if c in items
             )
@@ -1672,7 +1675,8 @@ def _names_all(
 ) -> bool:
     """True if the cited evidence, taken together, names every identifier in ``codes``."""
     low = " ".join(
-        f"{index.slices[items[e].idx].heading} {index.slices[items[e].idx].text}".lower()
+        f"{index.case_of(items[e].idx)} {index.slices[items[e].idx].heading} "
+        f"{index.slices[items[e].idx].text}".lower()
         for e in eids
     )
     return all(code in low for code in codes)
@@ -1732,7 +1736,7 @@ def repair_finding(
 
     def nums_of(eid: str) -> set[str]:
         sl = index.slices[items[eid].idx]
-        return _numbers(f"{sl.text} {sl.heading} {sl.page or ''}")
+        return _numbers(f"{sl.text} {sl.heading} {sl.page or ''} {index.case_of(items[eid].idx)}")
 
     kept: list[str] = []
     cited: list[str] = []
@@ -1886,7 +1890,7 @@ class SessionMemory:
 
 
 # Bump when a change alters answers: saved answers from an older engine are not reused.
-ENGINE_VERSION = "1.5.1"
+ENGINE_VERSION = "1.5.2"
 
 
 class KnowledgeBase:
