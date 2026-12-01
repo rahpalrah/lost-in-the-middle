@@ -369,6 +369,23 @@ RULER (10 cases per cell, v1.4 code):
 | multi-query | 2000 / 8000 | 0 / 0 | 10 / 10 | 0 / 0 | 7 / 10 |
 | variable tracing | 2000 / 8000 | 0 / 0 | 10 / 10 | 2 / 0 | 10 / 10 |
 
+### RULER at 32,000 and 64,000 words (Phi-3.5, n_ctx 4096, 10 cases per cell)
+
+Same five tasks; each cell is 32k / 64k words. A 64,000-word document is about 85,000 tokens,
+20x Phi's window, so only retrieval systems can run.
+
+| Task | Traditional | RM3 | Traditional + Phi | RM3 + Phi |
+|---|---|---|---|---|
+| single needle | 10 / 10 | 10 / 10 | 10 / 10 | 10 / 10 |
+| multi-key | 10 / 10 | 10 / 10 | 10 / 10 | 10 / 10 |
+| multi-value | 0 / 0 | **10 / 10** | 0 / 0 | **10 / 10** |
+| multi-query | 0 / 0 | **10 / 10** | 0 / 0 | **10 / 10** |
+| variable tracing | 0 / 0 | **10 / 10** | 0 / 0 | **10 / 10** |
+
+Median time per question with Phi at 64k words: RM3 7–37 s, traditional RAG 27–44 s (RM3 sends
+shorter prompts). Across 2k–64k words, RM3's accuracy does not fall with document length, and
+traditional RAG fails every task whose answer is spread over several passages or a chain.
+
 ### LegalBench re-run after the v1.5 fixes (Phi-3.5, 60 questions)
 
 | System | n_ctx 8192 | n_ctx 4096 |
