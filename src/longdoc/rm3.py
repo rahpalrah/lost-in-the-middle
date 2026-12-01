@@ -1885,6 +1885,10 @@ class SessionMemory:
         return ok
 
 
+# Bump when a change alters answers: saved answers from an older engine are not reused.
+ENGINE_VERSION = "1.5.1"
+
+
 class KnowledgeBase:
     """Governed long-term memory: validated answers reused across sessions (M7 / item 07).
 
@@ -1918,7 +1922,11 @@ class KnowledgeBase:
         by_id = {sl.id: sl for sl in index.slices}
         with self._lock:
             for fact in reversed(self.facts):
-                if fact["key"] != key or fact["doc_id"] != index.doc_id:
+                if (
+                    fact["key"] != key
+                    or fact["doc_id"] != index.doc_id
+                    or fact.get("engine") != ENGINE_VERSION  # made by older code: recompute
+                ):
                     continue
                 cited = fact["citations"]
                 if all(
@@ -1953,6 +1961,7 @@ class KnowledgeBase:
                     if c["slice_id"] in by_id
                 ],
                 "model": model,
+                "engine": ENGINE_VERSION,
                 "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "hits": 0,
             }

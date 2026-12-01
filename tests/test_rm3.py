@@ -888,6 +888,11 @@ def test_knowledge_is_reused_only_while_its_evidence_is_unchanged(
     again = Engine(index).ask(q, knowledge=store.knowledge("tenantA", index.doc_id))
     assert again["memory"]["knowledge_hit"] and again["answer"] == first["answer"]
     assert again["models"][0].startswith("knowledge:")
+    # an answer saved by an older engine is recomputed, not replayed
+    kb2 = store.knowledge("tenantA", index.doc_id)
+    for f in kb2.facts:
+        f["engine"] = "0.0"
+    assert kb2.lookup(q, index) is None
     # another tenant does not see it
     other = Engine(index).ask(q, knowledge=store.knowledge("tenantB", index.doc_id))
     assert "knowledge_hit" not in other["memory"]
