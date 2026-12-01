@@ -357,7 +357,7 @@ _CASE_NO = re.compile(
 
 def _party(lines: list[str]) -> str:
     """The party name from the lines next to VERSUS, without '...Appellant(s)' and numbering."""
-    out = []
+    out: list[str] = []
     for line in lines:
         line = _PARTY_ROLE.sub("", line).strip(" .\u2026:-")
         line = re.sub(r"^\d+[.)]\s*", "", line)
