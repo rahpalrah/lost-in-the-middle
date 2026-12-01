@@ -1412,8 +1412,9 @@ def _backing_set(
     nums_of: Callable[[str], set[str]],
     limit: int = 3,
 ) -> list[str]:
-    """Smallest set of evidence (greedy, at most ``limit``) whose numbers and identifiers cover
-    the claim. Two-hop claims ("Project X, under code Y, has budget Z") need two passages.
+    """Smallest set of evidence (greedy, at most ``limit``) covering a claim's numbers and IDs.
+
+    Two-hop claims ("Project X, under code Y, has budget Z") need two passages.
     """
     chosen: list[str] = []
     need_nums, need_codes = set(nums), set(codes)
