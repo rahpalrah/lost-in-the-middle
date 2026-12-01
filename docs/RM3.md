@@ -146,7 +146,7 @@ python rm3rag.py memory <doc_id>            # list;  --forget ID  /  --forget-al
 | Server access | `RM3_TOKEN`, `RM3_TOKENS` (comma list, one tenant each), `RM3_ACCOUNTS_FILE` (keys from the main app's /register; revocations apply at once), `RM3_RATE_LIMIT_PER_MIN` | tested |
 | Faster reload | tokens cached in the index; documents listed from small `.meta` files | 24k-slice reload ~40% faster |
 
-Not built: OCR (needs an external OCR engine), a full entity-relationship graph.
+OCR and an entity graph were added in v1.2 (below).
 
 ## Troubleshooting
 
@@ -183,6 +183,35 @@ opt-in, and the default answer lists each part with its own citations.
 Also seen: splitting "When does the agreement start and how long is the initial term?" into two
 parts made the first part come back NOT FOUND, although the start date is in the same sentence
 as the term. Decomposition is a rule, and it can hurt questions whose parts share one sentence.
+
+## v1.2: OCR, entity graph, strict verification, splitting fallback
+
+* **OCR** (`--ocr`): pages without a text layer, or wholly scanned PDFs, are read with Tesseract
+  (`pdftoppm` + `tesseract` must be installed; on Windows install Tesseract and Poppler and add
+  them to PATH). Tested with a scanned contract page: unreadable without OCR, answered correctly
+  with it (about 3 s per page).
+* **Entity graph** (`graph SOURCE [ENTITY]`): entities named in one sentence are linked, with the
+  words between them as the relation, plus numeric facts per entity, with pages. Rule-based. Used
+  by multi-hop bridging as a fallback.
+* **Strict verification** (default): a claim must have its numbers *and* its identifiers in the
+  evidence it cites. Under-cited claims are re-cited to the smallest set of passages that states
+  them (two passages for two-hop claims); claims found in no evidence are removed and logged.
+  Echoed prompt text is cut from model answers.
+* **Splitting fallback**: a sub-question answered NOT FOUND is retried with the whole question.
+
+Phi-3.5 benchmark after these changes (1 seed, 18 planted questions + 15 human-written):
+
+| | before | v1.2 |
+|---|---:|---:|
+| planted facts | 16-18/18 | **18/18** (multi-hop 2/2) |
+| unsupported-claim rate (target <= 1%) | 4-7% | **0%** |
+| citation precision (target >= 98%) | 0.91 | **1.00** |
+| 15 human-written questions | 9-11/15 | **12/15** |
+| median latency | ~8 s | ~8 s |
+
+Small samples (one seed, 15 real questions): the direction is clear, the exact rates are not.
+Strict mode meets the targets by construction for what it checks (numbers and IDs); it cannot
+detect a correct number attached to the wrong subject (see the synthesis note above).
 
 ## Limits
 
