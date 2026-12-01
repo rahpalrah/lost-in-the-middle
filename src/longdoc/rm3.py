@@ -768,6 +768,7 @@ class Options:
     parallel: int = 4  # subtasks answered at the same time (LLM only)
     synthesize: bool = False  # one LLM pass that merges subtask findings into one answer
     knowledge: bool = True  # reuse validated answers from earlier sessions (governed memory)
+    strict: bool = True  # re-cite under-cited claims, remove claims the evidence does not support
 
     @classmethod
     def fine_slicing(cls) -> Options:
@@ -1280,6 +1281,60 @@ def verify(
     }
 
 
+def repair_finding(
+    f: Finding,
+    items: dict[str, Evidence],
+    index: DocIndex,
+    question: str,
+    log: list[dict[str, str]],
+) -> Finding:
+    """Strict mode: every remaining claim is backed by the evidence it cites.
+
+    A claim whose numbers are in other context evidence is re-cited to that evidence; a claim
+    whose numbers appear in no evidence is removed (and logged). If nothing is left, the answer
+    becomes NOT FOUND. This trades completeness for precision, and the trade is measured in bench.
+    """
+    if f.not_found:
+        return f
+    allowed = _numbers(question)
+
+    def nums_of(eid: str) -> set[str]:
+        sl = index.slices[items[eid].idx]
+        return _numbers(f"{sl.text} {sl.heading} {sl.page or ''}")
+
+    kept: list[str] = []
+    cited: list[str] = []
+    for sentence in split_sentences(f.text.replace('" [', '"[')) or [f.text]:
+        cites = [c for c in _CITE.findall(sentence) if c in items] or (
+            f.cited if len(f.cited) == 1 else []
+        )
+        nums = _numbers(sentence) - allowed
+        if not nums:
+            kept.append(sentence)
+            cited += cites
+            continue
+        have: set[str] = set().union(*(nums_of(c) for c in cites)) if cites else set()
+        if cites and nums <= have:
+            kept.append(sentence)
+            cited += cites
+            continue
+        backing = [e for e in items if nums <= nums_of(e)]
+        if backing:
+            fixed = _CITE.sub("", sentence).rstrip(" .") + f" [{backing[0]}]."
+            log.append({"action": "re-cited", "claim": sentence[:200], "to": backing[0]})
+            kept.append(fixed)
+            cited.append(backing[0])
+        else:
+            log.append({"action": "removed", "claim": sentence[:200]})
+    text = (
+        " ".join(k for k in kept if _CITE.search(k) or _numbers(k)).strip()
+        or " ".join(kept).strip()
+    )
+    if not cited or not text:
+        return Finding(NOT_FOUND, [], True, f.model, f.conflict, f.usage)
+    return Finding(text, list(dict.fromkeys(cited)), False, f.model, f.conflict, f.usage)
+
+
 def coverage_table(
     task: Task, cands: list[Cand], items: list[Evidence], finding: Finding, index: DocIndex
 ) -> tuple[list[dict[str, Any]], float]:
@@ -1600,12 +1655,33 @@ class Engine:
         for stage_times in per_task:
             for name, ms in stage_times.items():
                 timings[name] += ms
-        for sub, finding, items in outcomes:
+        for k, (sub, finding, items) in enumerate(outcomes):
+            if finding.not_found and len(parts) > 1:
+                # splitting can separate facts that share one sentence ("when does it start and
+                # how long is the term"): retry the part with the whole question as context
+                retry_sub, retry, retry_items = self._subtask(
+                    f"{parts[k].rstrip('?')} ({rewritten.rstrip('?')})?",
+                    counter,
+                    memory,
+                    run_passes,
+                    per_task[k],
+                )
+                if not retry.not_found:
+                    retry_sub["text"], retry_sub["retried_with_full_question"] = parts[k], True
+                    sub, finding, items = retry_sub, retry, retry_items
             subtasks.append(sub)
             findings.append(finding)
             all_items.update({it.eid: it for it in items})
         t = time.perf_counter()
+        repairs: list[dict[str, str]] = []
+        if self.opts.strict:
+            findings = [
+                repair_finding(f, all_items, self.index, rewritten, repairs) for f in findings
+            ]
+            for sub, f in zip(subtasks, findings, strict=True):
+                sub["finding"], sub["not_found"] = f.text, f.not_found
         verification = verify(findings, all_items, self.index, rewritten)
+        verification["repairs"] = repairs
         t = tick("verify", t)
         answered = [f for f in findings if not f.not_found]
         if not answered:
@@ -2190,6 +2266,69 @@ def _natural(name: str) -> list[object]:
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", name)]
 
 
+def ocr_available() -> bool:
+    """True if the OCR tools are installed (``pdftoppm`` from Poppler and ``tesseract``)."""
+    import shutil
+
+    return bool(shutil.which("pdftoppm") and shutil.which("tesseract"))
+
+
+def ocr_pdf(data: bytes, pages: Sequence[int] | None = None, lang: str = "eng") -> dict[int, str]:
+    """Text of scanned PDF pages by OCR: each page is rendered at 200 dpi and read by Tesseract.
+
+    ``pages`` (1-based) limits the work to the pages without a text layer; ``None`` = every page.
+    """
+    import subprocess
+    import tempfile
+
+    out: dict[int, str] = {}
+    with tempfile.TemporaryDirectory(prefix="rm3-ocr-") as tmp:
+        pdf = Path(tmp) / "in.pdf"
+        pdf.write_bytes(data)
+        numbered: list[tuple[int, Path]] = []
+        if pages is None:
+            subprocess.run(
+                ["pdftoppm", "-r", "200", "-png", str(pdf), str(Path(tmp) / "pg")],
+                check=True,
+                capture_output=True,
+                timeout=1800,
+            )
+            for f in sorted(Path(tmp).glob("pg-*.png"), key=lambda f: _natural(f.name)):
+                numbered.append((int(re.findall(r"(\d+)", f.stem)[-1]), f))
+        else:
+            for n in pages:
+                prefix = Path(tmp) / f"p{n}"
+                subprocess.run(
+                    [
+                        "pdftoppm",
+                        "-r",
+                        "200",
+                        "-png",
+                        "-f",
+                        str(n),
+                        "-l",
+                        str(n),
+                        "-singlefile",
+                        str(pdf),
+                        str(prefix),
+                    ],
+                    check=True,
+                    capture_output=True,
+                    timeout=600,
+                )
+                numbered.append((n, prefix.with_suffix(".png")))
+        for n, image in numbered:
+            if image.exists():
+                done = subprocess.run(
+                    ["tesseract", str(image), "stdout", "-l", lang],
+                    capture_output=True,
+                    timeout=600,
+                    text=True,
+                )
+                out[n] = done.stdout.strip()
+    return out
+
+
 def read_sources(path: str | os.PathLike[str]) -> tuple[str, list[tuple[str, bytes]]]:
     """Files to ingest from a file, a folder (recursive), a .zip, or a folder inside a .zip.
 
@@ -2231,8 +2370,9 @@ def read_sources(path: str | os.PathLike[str]) -> tuple[str, list[tuple[str, byt
 class Store:
     """Ingested documents, learned positional profiles and session memory on disk."""
 
-    def __init__(self, root: str | os.PathLike[str]) -> None:
+    def __init__(self, root: str | os.PathLike[str], *, ocr: bool = False) -> None:
         self.root = Path(root)
+        self.ocr = ocr
         (self.root / "docs").mkdir(parents=True, exist_ok=True)
         self._cache: dict[str, DocIndex] = {}
         self._lock = threading.Lock()
@@ -2273,16 +2413,45 @@ class Store:
             return cached
         documents: list[tuple[str, Document]] = []
         skipped: list[dict[str, str]] = []
+        ocr_pages = 0
+        use_ocr = self.ocr and ocr_available()
         for name, data in files:
+            file_label = name if len(files) > 1 else ""
             try:
-                documents.append((name if len(files) > 1 else "", load_bytes(data, filename=name)))
-            except LongDocError as exc:  # unreadable, encrypted or scanned without text
+                document = load_bytes(data, filename=name)
+                empty = [
+                    pg.number for pg in document.pages if pg.number and len(pg.text.strip()) < 5
+                ]
+                if use_ocr and empty and name.lower().endswith(".pdf"):
+                    texts = ocr_pdf(data, empty)
+                    ocr_pages += sum(bool(t) for t in texts.values())
+                    document = Document.from_pages(
+                        [texts.get(pg.number or 0) or pg.text for pg in document.pages], source=name
+                    )
+                documents.append((file_label, document))
+            except LongDocError as exc:  # unreadable, encrypted, or scanned without a text layer
+                if use_ocr and name.lower().endswith(".pdf"):
+                    try:
+                        texts = ocr_pdf(data)
+                    except Exception as ocr_exc:  # report and keep going
+                        skipped.append({"file": name, "reason": f"OCR failed: {ocr_exc}"[:200]})
+                        continue
+                    if any(texts.values()):
+                        ocr_pages += sum(bool(t) for t in texts.values())
+                        documents.append(
+                            (
+                                label,
+                                Document.from_pages([texts[n] for n in sorted(texts)], source=name),
+                            )
+                        )
+                        continue
                 skipped.append({"file": name, "reason": str(exc)[:200]})
         if not documents:
             raise ValueError(
                 f"None of the {len(files)} file(s) had extractable text: {skipped[:3]}"
             )
         index = DocIndex.build_collection(doc_id, label, documents, skipped)
+        index.meta["ocr_pages"] = ocr_pages
         self._write(self.root / "docs" / f"{doc_id}.json", index.to_json())
         self._write(self.root / "docs" / f"{doc_id}.meta", {"doc_id": doc_id, **index.meta})
         with self._lock:
@@ -3580,6 +3749,11 @@ def _print_result(r: dict[str, Any], verbose: bool) -> None:
         f"   verified {v['supported']}/{v['claims']} claims; models {', '.join(r['models'])}; "
         f"{r['context_tokens']} context tokens; {r['timings_ms']['total']} ms"
     )
+    for rep in v.get("repairs", []):
+        if rep["action"] == "removed":
+            print(f"   - removed (not in any evidence): {rep['claim']}")
+        else:
+            print(f"   ~ re-cited to {rep['to']}: {rep['claim']}")
     for claim in v.get("unsupported", []):
         print(f"   ! not supported by the cited evidence: {claim}")
     for claim in v.get("under_cited", []):
@@ -3616,6 +3790,8 @@ def _load_index(store: Store, source: str) -> DocIndex:
         f"({(time.perf_counter() - t0) * 1000:.0f} ms) -> doc_id {index.doc_id}",
         file=sys.stderr,
     )
+    if m.get("ocr_pages"):
+        print(f"note: read {m['ocr_pages']} scanned page(s) with OCR", file=sys.stderr)
     if m.get("pages_without_text"):
         print(
             f"note: {m['pages_without_text']} page(s) have no text layer (scanned images?); "
@@ -3659,6 +3835,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--no-knowledge",
         action="store_true",
         help="Do not reuse or store validated answers across sessions",
+    )
+    ap.add_argument(
+        "--ocr",
+        action="store_true",
+        default=os.environ.get("RM3_OCR") == "1",
+        help="Read scanned PDF pages with Tesseract (needs pdftoppm and tesseract)",
     )
     ap.add_argument("--parallel", type=int, default=4, help="Subtasks answered at once (LLM)")
     ap.add_argument(
@@ -3721,7 +3903,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
-    store = Store(args.store)
+    store = Store(args.store, ocr=args.ocr)
+    if args.ocr and not ocr_available():
+        print(
+            "note: --ocr needs pdftoppm (Poppler) and tesseract on PATH; continuing without OCR",
+            file=sys.stderr,
+        )
     llm = make_llm(
         args.llm,
         model=args.model,

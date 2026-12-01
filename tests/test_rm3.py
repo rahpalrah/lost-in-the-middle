@@ -263,8 +263,13 @@ def test_llm_answers_are_parsed_and_verified(index: DocIndex) -> None:
     assert r["models"] == ["fake"] and r["verification"]["unsupported"] == []
     assert "<evidence>" in llm.client.prompts[0] and "[E1]" in llm.client.prompts[0]
     lying = LLMReasoner(FakeLLM("The cap is 99 million dollars [E1]."), "fake")
-    bad = Engine(index, llm=lying).ask("What is the liability cap for Service Osprey-208?")
-    assert bad["verification"]["unsupported"]  # 99 is not in the cited evidence
+    flagged = Engine(index, llm=lying, options=Options(strict=False)).ask(
+        "What is the liability cap for Service Osprey-208?"
+    )
+    assert flagged["verification"]["unsupported"]  # 99 is not in the cited evidence
+    strict = Engine(index, llm=lying).ask("What is the liability cap for Service Osprey-208?")
+    assert strict["status"] == "not_found" and "99" not in strict["answer"]  # removed, not shown
+    assert strict["verification"]["repairs"][0]["action"] == "removed"
     none = LLMReasoner(FakeLLM("NOT FOUND"), "fake")
     assert Engine(index, llm=none).ask("What is the term?")["status"] == "not_found"
 
@@ -596,7 +601,7 @@ def test_cli_shows_which_claims_failed_verification(
             "What is the liability cap for Service Osprey-208?",
         ]
     )
-    assert "! not supported by the cited evidence: The cap is 99 million" in capsys.readouterr().out
+    assert "removed (not in any evidence): The cap is 99 million" in capsys.readouterr().out
 
 
 # -- collections, list mode, large-document loading ---------------------------------------------
@@ -1074,3 +1079,61 @@ def test_requests_are_rate_limited_per_tenant(tmp_path: Path) -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_strict_mode_recites_under_cited_claims(index: DocIndex) -> None:
+    llm = LLMReasoner(FakeLLM("The cap is 12 million dollars [E2]."), "m")
+    r = Engine(index, llm=llm).ask("What is the liability cap for Service Osprey-208?")
+    reps = r["verification"]["repairs"]
+    if reps:  # E2 lacked the number: the claim is re-cited to the evidence that has it
+        assert reps[0]["action"] == "re-cited" and f"[{reps[0]['to']}]" in r["answer"]
+    assert not r["verification"]["unsupported"] and not r["verification"]["under_cited"]
+
+
+def test_a_part_lost_by_splitting_is_retried_with_the_whole_question() -> None:
+    doc = Document.from_text(
+        "# 2. Term\n\nThe term of this Agreement begins on March 1, 2026 and runs for thirty-six (36) months.\n\n"
+        + FILLER
+    )
+    r = Engine(DocIndex.build("s", "s", doc)).ask(
+        "When does the agreement start and how long is the term?"
+    )
+    assert "March 1, 2026" in r["answer"] and r["status"] == "answered"
+
+
+@pytest.mark.skipif(
+    not __import__("longdoc.rm3", fromlist=["ocr_available"]).ocr_available(),
+    reason="needs pdftoppm and tesseract",
+)
+def test_scanned_pdfs_are_read_with_ocr(tmp_path: Path) -> None:
+    fpdf = pytest.importorskip("fpdf")
+    import subprocess
+
+    text_pdf = fpdf.FPDF()
+    text_pdf.add_page()
+    text_pdf.set_font("Helvetica", size=16)
+    text_pdf.multi_cell(0, 10, "The notice period for Service Heron-552 is 30 days.")
+    text_pdf.output(str(tmp_path / "t.pdf"))
+    subprocess.run(
+        [
+            "pdftoppm",
+            "-r",
+            "150",
+            "-png",
+            "-singlefile",
+            str(tmp_path / "t.pdf"),
+            str(tmp_path / "img"),
+        ],
+        check=True,
+    )
+    scan = fpdf.FPDF()
+    scan.add_page()
+    scan.image(str(tmp_path / "img.png"), x=0, y=0, w=210)  # an image only: no text layer
+    scan.output(str(tmp_path / "scan.pdf"))
+    with pytest.raises(ValueError, match="extractable text"):
+        Store(tmp_path / "a").ingest_file(tmp_path / "scan.pdf")
+    idx = Store(tmp_path / "b", ocr=True).ingest_file(tmp_path / "scan.pdf")
+    assert idx.meta["ocr_pages"] == 1 and idx.name == "scan.pdf"
+    assert (
+        "30 days" in Engine(idx).ask("What is the notice period for Service Heron-552?")["answer"]
+    )
