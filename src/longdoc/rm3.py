@@ -1785,7 +1785,12 @@ def repair_finding(
         else:
             log.append({"action": "removed", "claim": sentence[:200]})
     text = (
-        " ".join(k for k in kept if _CITE.search(k) or _numbers(k)).strip()
+        " ".join(
+            k
+            for n, k in enumerate(kept)
+            # a cited or numeric claim, or the opening Yes/No verdict the cited sentences back
+            if _CITE.search(k) or _numbers(k) or (n == 0 and re.match(r"(?i)(yes|no)\b", k))
+        ).strip()
         or " ".join(kept).strip()
     )
     if not cited or not text:
@@ -1906,7 +1911,7 @@ class SessionMemory:
 
 
 # Bump when a change alters answers: saved answers from an older engine are not reused.
-ENGINE_VERSION = "1.5.3"
+ENGINE_VERSION = "1.5.4"
 
 
 class KnowledgeBase:

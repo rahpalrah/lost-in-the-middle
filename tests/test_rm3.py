@@ -1399,3 +1399,14 @@ def test_small_model_citation_styles_are_repaired() -> None:
     idx = DocIndex.build("c", "c", Document.from_text("The liability cap is 12 million dollars."))
     r = Engine(idx, llm=llm).ask("Is there a liability cap?")
     assert r["status"] == "answered" and r["answer"].startswith("Yes")
+
+
+def test_the_yes_no_verdict_survives_strict_repair() -> None:
+    idx = DocIndex.build(
+        "c", "c", Document.from_text("Facebook does not charge you. Advertisers pay to show ads.")
+    )
+    llm = LLMReasoner(
+        FakeLLM("No, Facebook does not charge users. Instead, advertisers pay for ads [E1]."), "f"
+    )
+    r = Engine(idx, llm=llm).ask("Does Facebook charge users? Answer Yes or No first.")
+    assert r["answer"].startswith("No, Facebook does not charge users.")
