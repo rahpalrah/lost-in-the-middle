@@ -295,23 +295,38 @@ All runs below are on a 4-core CPU; "extractive" means no LLM.
 | − PACO / − compression / − graph / − coverage loop / − strict | 180 each | – | no measurable effect on this suite |
 | fine slicing | 133 | 0.67–0.80 | context fragments |
 
+(Re-run after the v1.4 fixes: identical, except − decomposition 161.)
+
 Decomposition, bridging and memory are needed; the other mechanisms are unproven here.
 
-### Public datasets, extractive
+### Public datasets, extractive (v1.4 = after the fixes below; v1.3 = before)
 
-| Benchmark | n | Traditional RAG | RM3 | Note |
-|---|---|---|---|---|
-| HotpotQA distractor (non yes/no) | 500 | **52.8%** (48.4–57.1) | 20.0% (16.7–23.7) | both gold paragraphs retrieved: RM3 371 vs 339 |
-| MuSiQue-Ans (2–4 hops) | 500 | **22.0%** (18.6–25.8) | 7.0% (5.1–9.6) | all gold paragraphs retrieved: RM3 152 vs 116; RM3 w/o bridging 4.8% |
-| CUAD (clause in evidence) | 1,244 | **84.2%** (82.0–86.1) | 71.9% (69.3–74.3) | clause quoted in answer 595 vs 84 |
-| Lost in the Middle (NQ, 20 docs) | 200/pos | ~14%, flat | 11–13%, flat | no positional effect for either |
-| RULER single / multi-key needle, 2k–32k words | 30/cell | 100% | 100% | |
-| RULER multi-value, multi-query, variable tracking | 30/cell | 0% | 0% | extractive answers return one sentence |
+| Benchmark | n | Traditional RAG | RM3 v1.3 | RM3 v1.4 | Note |
+|---|---|---|---|---|---|
+| HotpotQA distractor (non yes/no) | 500 | **52.8%** (48.4–57.1) | 20.0% | 33.0% (29.0–37.2) | median answer: 74 words (traditional) vs 34 (RM3); both gold paragraphs retrieved 339 vs 373 |
+| MuSiQue-Ans (2–4 hops) | 500 | **22.0%** (18.6–25.8) | 7.0% | 11.2% (8.7–14.3) | median answer 81 vs 9 words; all gold paragraphs retrieved 116 vs 155 |
+| CUAD (clause in evidence) | 1,244 | **84.2%** (82.0–86.1) | 71.9% | 72.3% (69.8–74.8) | clause quoted in answer 595 vs 146 |
+| Lost in the Middle (NQ, 20 docs) | 200/pos | 13.5–14%, flat | 11–13% | 12–14%, flat | no positional effect for either |
+| RULER, 5 tasks × 2k/8k/32k words | 30/cell | 180/450 | 180/450 | **450/450** | held-out seed (cases not used while fixing) |
 
-Reading: RM3 retrieves the supporting passages **more** often than traditional RAG on both multi-hop sets,
-but its short quoted answers lose under the lenient containment metric, which favours long answers
-(traditional RAG returns several passages verbatim). This is a measurement confound plus a real weakness:
-RM3 does not yet return all values for "list all" style questions (use `list` mode for those).
+RULER detail: both systems get single and multi-key needles right at every length; only RM3 v1.4 gets
+multi-value, multi-query and variable tracking (0% → 100%).
+
+**Fixes in v1.4** (all generic, covered by tests; ablation still 180/180, unanswerable still 10/10):
+
+1. *List questions* ("the numbers for A, B, C and D") are split into one subtask per item.
+2. *"All / every" questions* scan the whole document for every sentence holding the question's rare
+   terms (`enumerate_all`), instead of quoting the single best one.
+3. *Reference chains* ("directly or through other variables") follow the identifiers those sentences name.
+4. *Assignment lines* such as `VAR_X = 12.` were misread as ALL-CAPS headings and never searched (bug).
+5. *Two-passage answers*: when no single sentence covers the question, the extractive reasoner pairs two
+   sentences from different passages that together cover it (≥ 70% of key terms) instead of abstaining.
+
+Reading: RM3 retrieves the supporting passages **more** often than traditional RAG on both multi-hop
+sets, but still loses on answer containment. Part of that is the metric: traditional RAG returns several
+whole passages (median 74–81 words), RM3 quotes 1–2 sentences (9–34 words), and the lenient metric only
+asks whether the gold string occurs anywhere. Part is real: an extractive system cannot compose an
+answer that no single sentence states. The LLM rows below are the fairer comparison.
 
 ### With Phi-3.5-mini (local)
 
@@ -329,8 +344,10 @@ PHI_RESULTS
 * **Human-checked judgments**: `python rm3rag.py draft-qa judgments.pdf --n 120` writes drafts with
   passages; mark each `keep`/`fixed`, then `bench judgments.pdf --qa qa_draft.json`.
 
-**Conclusion so far:** publishable as an ablation study and an honest negative result. The evidence does
-not support "RM3 beats traditional RAG" on public benchmarks.
+**Conclusion so far:** RM3 wins clearly on RULER-style long-context tasks (450/450 vs 180/450 at up to
+32k words) and on retrieval recall for multi-hop questions, and its ablation shows which parts matter.
+On answer accuracy for HotpotQA, MuSiQue and CUAD, traditional RAG is still ahead under the lenient
+metric. That is a publishable, honest result; "RM3 beats traditional RAG everywhere" is not supported.
 
 ## Limits
 

@@ -141,7 +141,9 @@ def test_multi_hop_dependency_resolution(index: DocIndex) -> None:
     without = engine(index, bridge=False).ask(
         "What is the approved budget for Project Kestrel-417?"
     )
-    assert "57 million" not in without["answer"]
+    # without bridging no hop is recorded; the answer may still come from two-passage pairing
+    assert not without["subtasks"][0]["hops"]
+    assert "21 million" not in without["answer"]
 
 
 def test_contradictions_are_reported_with_both_values(index: DocIndex) -> None:
@@ -1237,3 +1239,35 @@ def test_draft_questions_need_checking() -> None:
     assert drafts and all(
         d["status"] == "unchecked" and d["expect"][0] in d["passage"] for d in drafts
     )
+
+
+def test_all_values_and_reference_chains_are_enumerated() -> None:
+    text = "\n\n".join(
+        ["Filler about lakes and rivers in a valley."] * 30
+        + ["One of the special magic numbers for amber-falcon-123 is: 4455667."]
+        + ["Filler about mountains."] * 30
+        + ["One of the special magic numbers for amber-falcon-123 is: 9988776."]
+        + [
+            "VAR_A1 = 5550001.",
+            "Filler text here.",
+            "VAR_B2 = VAR_A1.",
+            "VAR_C3 = VAR_B2.",
+            "VAR_Z9 = 1234567.",
+        ]
+    )
+    idx = DocIndex.build("r", "r", Document.from_text(text))
+    a = Engine(idx).ask("What are all the special magic numbers for amber-falcon-123?")["answer"]
+    assert "4455667" in a and "9988776" in a
+    v = Engine(idx).ask(
+        "Which variables are assigned the value 5550001, directly or through other variables?"
+    )["answer"]
+    assert all(x in v for x in ("VAR_A1", "VAR_B2", "VAR_C3")) and "VAR_Z9" not in v
+
+
+def test_list_of_items_is_split_into_subtasks() -> None:
+    from longdoc.rm3 import decompose
+
+    parts = decompose(
+        "What are the special magic numbers for red-fox-1, blue-owl-2, green-elk-3 and gray-cat-4?"
+    )
+    assert len(parts) == 4 and parts[0].endswith("red-fox-1?")

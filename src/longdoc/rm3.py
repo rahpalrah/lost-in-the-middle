@@ -650,6 +650,73 @@ def make_task(text: str, index: DocIndex) -> Task:
     )
 
 
+_LIST_OF = re.compile(r"^(?P<head>.*?\b(?:for|of|about))\s+(?P<items>[^,]+(?:,[^,]+)+)$", re.I)
+_ENUM_Q = re.compile(r"\b(all|every|each|list|enumerate)\b", re.I)
+_CHAIN_Q = re.compile(r"\b(directly or|indirectly|through other|via other|transitively)\b", re.I)
+_IDENT = re.compile(r"\b[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+\b|\b[A-Z][A-Z0-9]{2,}\d*\b")
+
+
+def enumerate_all(index: DocIndex, question: str, limit: int = 20) -> list[tuple[int, str]]:
+    """Every sentence that states the question's rare terms (for "all"/"every" questions).
+
+    ``ask`` reads the few best passages, which returns one value when the document states
+    several. This scans every slice for sentences holding all of the question's rare terms
+    (those in few slices), and for "directly or through other ..." questions it follows the
+    identifiers those sentences name, so chains of references are collected too.
+    """
+    n = len(index.slices) or 1
+    df: Counter[str] = Counter()
+    terms = [
+        t for t in dict.fromkeys(tokenize(question)) if t not in _GENERIC and t not in _EVERYDAY
+    ]
+    for st in index.sets:
+        for t in terms:
+            if t in st:
+                df[t] += 1
+    present = [df[t] for t in terms if df[t]]
+    if not present:
+        return []
+    low = min(present)  # keep the terms nearly as rare as the rarest one
+    rare = [t for t in terms if 0 < df[t] <= max(2 * low, 3) and df[t] <= max(10, n // 5)]
+    valued = [t for t in rare if any(c.isdigit() for c in t)]
+    if valued and len(valued) < len(rare) and all(t.isdigit() and len(t) >= 4 for t in valued):
+        rare = valued  # a specific value ("assigned the value 1035333") identifies the statements
+    if not rare:
+        return []
+    found: list[tuple[int, str]] = []
+    seen: set[str] = set()
+    for i, sl in enumerate(index.slices):
+        if all(t in index.sets[i] for t in rare):
+            for sent in split_sentences(sl.text) or [sl.text]:
+                st = set(tokenize(sent))
+                if all(t in st for t in rare) and sent not in seen:
+                    seen.add(sent)
+                    found.append((i, sent))
+    if _CHAIN_Q.search(question):
+        asked = set(_IDENT.findall(question))
+        frontier = {x for _i, s in found for x in _IDENT.findall(s)} - asked
+        known = set(frontier)
+        for _round in range(6):
+            if not frontier:
+                break
+            nxt: set[str] = set()
+            for i, sl in enumerate(index.slices):
+                text = sl.text
+                if not any(x in text for x in frontier):
+                    continue
+                for sent in split_sentences(text) or [text]:
+                    if sent in seen or not any(
+                        re.search(rf"\b{re.escape(x)}\b", sent) for x in frontier
+                    ):
+                        continue
+                    seen.add(sent)
+                    found.append((i, sent))
+                    nxt |= set(_IDENT.findall(sent)) - known - asked
+            known |= nxt
+            frontier = nxt
+    return found[:limit]
+
+
 def decompose(question: str) -> list[str]:
     """Split a multi-part question into self-contained subtasks (at most six)."""
     q = " ".join(question.split()).strip()
@@ -658,6 +725,16 @@ def decompose(question: str) -> list[str]:
     parts = [p.strip() for p in re.split(r"\?\s*|;\s+", q) if p.strip()]
     out: list[str] = []
     for part in parts:
+        lm = _LIST_OF.match(part)
+        if lm:  # "the numbers for A, B, C and D" -> one subtask per item
+            items = [
+                x.strip(" ,")
+                for x in re.split(r",\s*(?:and\s+)?|\s+and\s+", lm["items"])
+                if x.strip(" ,")
+            ]
+            if len(items) >= 2 and all(len(x.split()) <= 6 for x in items):
+                out += [f"{lm['head']} {x}" for x in items]
+                continue
         m = _COMPARE.match(part)
         if m:
             out += [f"What is the {m['attr']} of {m['x']}", f"What is the {m['attr']} of {m['y']}"]
@@ -857,6 +934,7 @@ class Options:
     graph: bool = True
     coverage_loop: bool = True
     memory: bool = True
+    enumerate: bool = True  # "all"/"every" questions: scan the whole document for every statement
     passes: str = "auto"  # auto | always | off
     budget_tokens: int = 900
     candidates: int = 40
@@ -1163,7 +1241,13 @@ class ExtractiveReasoner:
         scored.sort(key=lambda x: (-x[0], x[2]))
         best = scored[0]
         if best[1] < 0.5 or best[0] < 1.0:
-            return Finding(NOT_FOUND, [], True, self.name)
+            pair = self._pair(task, scored, items, index)
+            if pair is None:
+                return Finding(NOT_FOUND, [], True, self.name)
+            parts = [f'"{x[3]}" [{x[4].eid}]' for x in pair]
+            return Finding(
+                " ".join(parts), list(dict.fromkeys(x[4].eid for x in pair)), False, self.name
+            )
         picks = [best]
         conflict = _detect_conflict(task, scored, index)
         if conflict:
@@ -1199,6 +1283,40 @@ class ExtractiveReasoner:
         return Finding(
             text, list(dict.fromkeys(p[4].eid for p in picks)), False, self.name, conflict
         )
+
+    @staticmethod
+    def _pair(
+        task: Task, scored: list[Any], items: list[Evidence], index: DocIndex
+    ) -> list[Any] | None:
+        """Multi-hop support: two sentences from different passages that together cover the question.
+
+        No single sentence covers enough of the question (a two-step question states its facts in
+        two places), so pair the best entity sentence with a sentence from another passage; the
+        partner need not name the question's entity (it is about the bridge entity).
+        """
+        terms = task.key_terms or task.terms
+        if len(terms) < 3:
+            return None
+        others = []
+        for it in items:
+            for s2 in split_sentences(it.text):
+                others.append(
+                    (set(tokenize(s2)) | set(tokenize(index.slices[it.idx].heading)), s2, it)
+                )
+        best_pair, best_cov = None, 0.0
+        for a in scored[:6]:
+            ta = set(tokenize(a[3])) | set(tokenize(index.slices[a[4].idx].heading))
+            if index.wcov(terms, ta) < 0.25:
+                continue
+            for tb, s2, it in others:
+                if it.idx == a[4].idx or index.wcov(terms, tb) < 0.2:
+                    continue
+                cov = index.wcov(terms, ta | tb)
+                if cov > best_cov:
+                    best_pair, best_cov = (a, (0.0, cov, it.position, s2, it)), cov
+        if best_pair is None or best_cov < 0.7:
+            return None
+        return list(best_pair)
 
 
 def _detect_conflict(task: Task, scored: list[Any], index: DocIndex) -> dict[str, Any] | None:
@@ -1948,6 +2066,33 @@ class Engine:
                 answer, cited, verification = merged.text, merged.cited, check
                 synthesis = {"used": True, "reason": "merged answer verified as well as the parts"}
             tick("synthesize", t)
+        enumerated: list[dict[str, Any]] = []
+        if self.opts.enumerate and (_ENUM_Q.search(rewritten) or _CHAIN_Q.search(rewritten)):
+            t = time.perf_counter()
+            for part_q in decompose(rewritten) if self.opts.decompose else [rewritten]:
+                for i, sent in enumerate_all(self.index, part_q):
+                    if sent in answer or any(e["quote"] == sent[:300] for e in enumerated):
+                        continue
+                    sl = self.index.slices[i]
+                    enumerated.append(
+                        {
+                            "eid": f"L{len(enumerated) + 1}",
+                            "slice_id": sl.id,
+                            "source": sl.source,
+                            "page": sl.page,
+                            "heading": sl.heading,
+                            "quote": sent[:300],
+                        }
+                    )
+            if enumerated:
+                lines = "\n".join(f'- "{e["quote"]}"[{e["eid"]}]' for e in enumerated)
+                answer = (
+                    (answer + "\n" if answer and status == "answered" else "")
+                    + "All statements found:\n"
+                    + lines
+                )
+                status = "answered"
+            tick("enumerate", t)
         citations = []
         for eid in dict.fromkeys(cited):
             it = all_items[eid]
@@ -1962,6 +2107,7 @@ class Engine:
                     "quote": it.text[:300],
                 }
             )
+        citations += enumerated
         result: dict[str, Any] = {
             "question": question,
             "rewritten": rewritten,

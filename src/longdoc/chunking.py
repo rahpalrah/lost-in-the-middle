@@ -60,6 +60,8 @@ def is_heading(line: str) -> bool:
         # Title-like: most words capitalised. This rejects wrapped body lines that
         # happen to start with a number or "Article 12", which PDFs produce often.
         return len(words) <= 12 and not line.endswith(".") and _is_title_like(words[1:])
+    if "=" in line or "_" in line:  # an assignment or identifier (VAR_X = 12.), not a title
+        return False
     letters = [c for c in line if c.isalpha()]
     return len(letters) >= 3 and all(c.isupper() for c in letters) and len(words) <= 10
 

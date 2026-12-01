@@ -262,14 +262,16 @@ def eval_multihop(rows: list[dict[str, Any]], llm: LLMReasoner | None) -> dict[s
         systems[f"traditional RAG + {llm.name}"] = trad_llm
         systems[f"RM3 + {llm.name}"] = lambda r: rm3(r, Options(passes="off"), llm)
     for name, fn in systems.items():
-        oks, both, lat = [], [], []
+        oks, both, lat, words = [], [], [], []
         for r in rows:
             (ans, heads), ms = timed(lambda r=r, fn=fn: fn(r))  # type: ignore[arg-type,return-value]
             oks.append(hit(ans, [r["answer"], *r.get("aliases", [])]))
             both.append(gold_titles(r) <= heads)
+            words.append(len(ans.split()))
             lat.append(ms)
         row = summary(name, oks, lat)
         row["both_supporting_paragraphs_in_context"] = f"{sum(both)}/{len(both)}"
+        row["answer_words_median"] = sorted(words)[len(words) // 2]  # the lenient metric favours long answers
         results.append(row)
         show([row])
     return {"n": len(rows), "results": results}
