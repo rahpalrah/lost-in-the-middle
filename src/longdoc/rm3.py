@@ -934,6 +934,9 @@ class Options:
     graph: bool = True
     coverage_loop: bool = True
     memory: bool = True
+    # with an LLM, a document this short (in characters) is given to the model whole, in
+    # document order: retrieval can only lose evidence the model could have read (0 = never)
+    full_context_chars: int = 12_000
     enumerate: bool = True  # "all"/"every" questions: scan the whole document for every statement
     passes: str = "auto"  # auto | always | off
     budget_tokens: int = 900
@@ -1908,6 +1911,11 @@ class Engine:
         self.opts = options or Options()
         self.profile = profile or (U_PROFILE if llm else FLAT_PROFILE)
 
+    def fits_whole(self) -> bool:
+        """True when the LLM should read the whole document instead of retrieved passages."""
+        limit = self.opts.full_context_chars
+        return limit > 0 and sum(len(s.text) + 1 for s in self.index.slices) <= limit
+
     def _reasoner(self, task: Task) -> ExtractiveReasoner | LLMReasoner:
         if self.llm is None:
             return self.extractive
@@ -2175,8 +2183,24 @@ class Engine:
         timings["bridge"] += (time.perf_counter() - t) * 1000
         t = time.perf_counter()
         items, meta = orchestrate(idx, task, cands, opts, self.profile, counter)
-        timings["orchestrate"] += (time.perf_counter() - t) * 1000
         reasoner = self._reasoner(task)
+        if reasoner is self.llm and self.fits_whole():
+            # keep the selected evidence (its ids, compression and conflict notes), add every
+            # other slice, and present them all in document order
+            have = {e.idx for e in items}
+            items = sorted(
+                items
+                + [
+                    Evidence(counter.next(), k, s.text, 0.0, "full-context")
+                    for k, s in enumerate(idx.slices)
+                    if k not in have
+                ],
+                key=lambda e: e.idx,
+            )
+            for pos, e in enumerate(items):
+                e.position, e.text, e.kept_ratio = pos, idx.slices[e.idx].text, 1.0
+            meta = {**meta, "full_context": True}
+        timings["orchestrate"] += (time.perf_counter() - t) * 1000
         mem = memory.relevant(task) if memory and self.opts.memory else None
         t = time.perf_counter()
         finding = reasoner.reason(task, items, idx, mem)
@@ -4309,6 +4333,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--model-path", help=f"GGUF file for --llm local (default {DEFAULT_MODEL_PATH})"
     )
     ap.add_argument("--base-url", help="Server URL for --llm ollama/openai")
+    ap.add_argument(
+        "--full-context-chars",
+        type=int,
+        default=12_000,
+        help="With an LLM, give documents up to this size to the model whole (0 = always retrieve)",
+    )
     ap.add_argument("--n-ctx", type=int, default=4096, help="Context window for --llm local")
     ap.add_argument("--max-tokens", type=int, default=160, help="Answer length limit for the LLM")
     ap.add_argument(
@@ -4432,6 +4462,7 @@ def _run(args: argparse.Namespace) -> int:
             judge=args.judge,
             knowledge=not args.no_knowledge,
             parallel=max(1, args.parallel),
+            full_context_chars=getattr(args, "full_context_chars", 12_000),
         )
         return Engine(index, llm=llm, profile=profile, options=opts, **extra)
 

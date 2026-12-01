@@ -276,6 +276,20 @@ def test_llm_answers_are_parsed_and_verified(index: DocIndex) -> None:
     assert Engine(index, llm=none).ask("What is the term?")["status"] == "not_found"
 
 
+def test_short_documents_are_given_to_the_llm_whole(index: DocIndex) -> None:
+    q = "What is the liability cap for Service Osprey-208?"
+    whole = LLMReasoner(FakeLLM("NOT FOUND"), "fake")
+    Engine(index, llm=whole, options=Options(full_context_chars=10**6)).ask(q)
+    prompt = whole.client.prompts[0]
+    assert all(s.text[:40] in prompt for s in index.slices)  # every slice, none lost
+    heads = [s.text[:40] for s in index.slices]
+    first = [prompt.index(h) for h in heads if heads.count(h) == 1 and prompt.count(h) == 1]
+    assert first == sorted(first)  # in document order
+    retrieved = LLMReasoner(FakeLLM("NOT FOUND"), "fake")
+    Engine(index, llm=retrieved, options=Options(full_context_chars=0)).ask(q)
+    assert len(retrieved.client.prompts[0]) < len(prompt)
+
+
 def test_verifier_separates_hallucinated_and_under_cited_claims(index: DocIndex) -> None:
     from longdoc.rm3 import Finding, verify
 
