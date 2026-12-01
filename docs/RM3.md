@@ -330,7 +330,31 @@ answer that no single sentence states. The LLM rows below are the fairer compari
 
 ### With Phi-3.5-mini (local)
 
-PHI_RESULTS
+Run on CPU here with Phi-3.5-mini (Q4_K_M, llama.cpp). These runs started before the v1.4 fixes, so the RM3 rows use v1.3 retrieval.
+
+Lost in the Middle (20 documents, 30 questions per position, Wilson 95% CI):
+
+| Answer position | Full context + Phi | RM3 + Phi |
+|---|---|---|
+| 1 | 14/30 (0.30–0.64) | 5/30 (0.07–0.34) |
+| 5 | 16/30 (0.36–0.70) | 5/30 (0.07–0.34) |
+| 10 | 16/30 (0.36–0.70) | 7/30 (0.12–0.41) |
+| 15 | 17/30 (0.39–0.73) | 7/30 (0.12–0.41) |
+| 20 | 15/30 (0.33–0.67) | 2/30 (0.02–0.21) |
+
+Phi-3.5 shows no middle dip at this length, and RM3 retrieval loses the answer document too often to help.
+
+HotpotQA (n=40):
+
+| System | Correct |
+|---|---|
+| Traditional RAG, extractive | 20/40 (0.35–0.65) |
+| RM3, extractive (v1.3) | 15/40 (0.24–0.53) |
+| Traditional RAG + Phi | 24/40 (0.45–0.74) |
+| RM3 + Phi | 21/40 (0.38–0.67) |
+
+RM3 retrieved both supporting paragraphs more often (32/40 vs 22/40), but with Phi the difference in answers is within the confidence intervals.
+
 
 ### Not done here
 
