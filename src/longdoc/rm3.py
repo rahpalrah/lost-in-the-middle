@@ -340,6 +340,60 @@ class _BM25:
         return heapq.nlargest(k, scores.items(), key=lambda kv: (kv[1], -kv[0]))
 
 
+_COURT_START = re.compile(r"IN\s+THE\s+(?:SUPREME|HIGH)\s+COURT\s+OF\b", re.I)
+_VERSUS = re.compile(r"^\s*(?:VERSUS|VS\.?|V/S\.?)\s*$", re.I | re.M)
+_PARTY_ROLE = re.compile(
+    r"[.\u2026\s]*(?:(?:the\s+)?(?:appellant|petitioner|respondent|applicant|plaintiff|defendant)"
+    r"(?:\s*\(?s\)?)?(?:\s*nos?\.?\s*[\d\s,&-]*)?)\s*$",
+    re.I,
+)
+_CASE_NO = re.compile(
+    r"\b((?:CIVIL|CRIMINAL)\s+APPEAL|WRIT\s+PETITION|SPECIAL\s+LEAVE\s+PETITION|TRANSFER\s+PETITION|"
+    r"REVIEW\s+PETITION|CONTEMPT\s+PETITION|ARBITRATION\s+PETITION|ORIGINAL\s+SUIT)"
+    r"[^\n]{0,40}?\bNOS?\.?\s*([\d][\d\s,/&-]*\s+OF\s+\d{4})",
+    re.I,
+)
+
+
+def _party(lines: list[str]) -> str:
+    """The party name from the lines next to VERSUS, without '...Appellant(s)' and numbering."""
+    out = []
+    for line in lines:
+        line = _PARTY_ROLE.sub("", line).strip(" .\u2026:-")
+        line = re.sub(r"^\d+[.)]\s*", "", line)
+        if re.match(r"(?i)(j\s*u\s*d\s*g\s*e?\s*m\s*e\s*n\s*t|o\s*r\s*d\s*e\s*r|with)\b", line):
+            break
+        if line.startswith("(") or re.search(r"(?i)arising\s+out|\bS\.?L\.?P\b|jurisdiction", line):
+            break
+        if not line or _CASE_NO.search(line) or re.match(r"(?i)(and)$", line):
+            if out:
+                break
+            continue
+        out.append(line)
+        if len(out) == 2:
+            break
+    name = " ".join(out)
+    name = re.sub(r"\s*&\s*ors?\.?$|\s+and\s+(?:others|anr)\.?$", " & Ors.", name, flags=re.I)
+    return name[:90].strip()
+
+
+def case_title(page_text: str) -> str | None:
+    """``"A v. B (Civil Appeal No. 12 of 2025)"`` from a judgment's first page, else ``None``."""
+    m = _VERSUS.search(page_text)
+    if not m:
+        return None
+    before = [ln.strip() for ln in page_text[: m.start()].splitlines() if ln.strip()][-4:]
+    after = [ln.strip() for ln in page_text[m.end() :].splitlines() if ln.strip()][:4]
+    left, right = _party(list(reversed(before))), _party(after)
+    if not left or not right:
+        return None
+    title = f"{left} v. {right}"
+    no = _CASE_NO.search(page_text[: m.start()])
+    if no:
+        title += f" ({' '.join(no.group(1).split()).title()} No. {' '.join(no.group(2).split()).replace('OF', 'of')})"
+    return title
+
+
 class DocIndex:
     """Slices plus BM25, idf, duplicate counts and a section cross-reference graph."""
 
@@ -500,6 +554,22 @@ class DocIndex:
     def search(self, terms: Sequence[str], k: int) -> list[tuple[int, float]]:
         return self.bm25.search(terms, k)
 
+    def case_of(self, i: int) -> str:
+        """The judgment (``A v. B``) slice ``i`` belongs to, in a file of merged judgments; ""."""
+        cases = getattr(self, "_cases", None)
+        if cases is None:
+            by_page: dict[tuple[str, int | None], str] = {}
+            current, src_prev = "", None
+            for (page, text), src in zip(self.pages, self.page_sources, strict=False):
+                if src != src_prev:
+                    current, src_prev = "", src
+                if _COURT_START.search(text[:3000]):
+                    current = case_title(text) or current
+                by_page[(src, page)] = current
+            cases = [by_page.get((s.source, s.page), "") for s in self.slices]
+            self._cases: list[str] = cases
+        return cases[i] if 0 <= i < len(cases) else ""
+
     def graph(self) -> dict[str, Any]:
         """Entity-relationship graph, built on first use and cached.
 
@@ -651,6 +721,8 @@ def make_task(text: str, index: DocIndex) -> Task:
 
 
 _LIST_OF = re.compile(r"^(?P<head>.*?\b(?:for|of|about))\s+(?P<items>[^,]+(?:,[^,]+)+)$", re.I)
+_WH = re.compile(r"\b(which|what|who|whom|whose|when|where|why|how)\b", re.I)
+_TOC_LINE = re.compile(r"(?:\.\s?){6,}\s*\d+")
 _ENUM_Q = re.compile(r"\b(all|every|each|list|enumerate)\b", re.I)
 _CHAIN_Q = re.compile(r"\b(directly or|indirectly|through other|via other|transitively)\b", re.I)
 _IDENT = re.compile(r"\b[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+\b|\b[A-Z][A-Z0-9]{2,}\d*\b")
@@ -732,7 +804,11 @@ def decompose(question: str) -> list[str]:
                 for x in re.split(r",\s*(?:and\s+)?|\s+and\s+", lm["items"])
                 if x.strip(" ,")
             ]
-            if len(items) >= 2 and all(len(x.split()) <= 6 for x in items):
+            if (
+                len(items) >= 2
+                and all(len(x.split()) <= 6 for x in items)
+                and not any(_WH.search(x) for x in items)  # "laches, and in which case": a clause
+            ):
                 out += [f"{lm['head']} {x}" for x in items]
                 continue
         m = _COMPARE.match(part)
@@ -789,6 +865,8 @@ def retrieve(index: DocIndex, task: Task, k: int) -> list[Cand]:
             r = 0.3 * score / top + 0.3 * cov + 0.3 * ent + 0.1 * big
         else:
             r = 0.4 * score / top + 0.5 * cov + 0.1 * big
+        if _TOC_LINE.search(index.slices[i].text):
+            r *= 0.3  # a table of contents ("11. Conclusion ........ 37") names, never states
         out.append(Cand(i, round(r, 4)))
     out.sort(key=lambda c: (-c.R, c.idx))
     return out
@@ -1395,7 +1473,9 @@ class LLMReasoner:
         lines = []
         for it in items:
             s = index.slices[it.idx]
-            lines.append(f"[{it.eid}] ({s.where()}; {s.heading[:60] or 'untitled'}) {it.text}")
+            case = index.case_of(it.idx)
+            where = f"{s.where()}; {case}" if case else s.where()
+            lines.append(f"[{it.eid}] ({where}; {s.heading[:60] or 'untitled'}) {it.text}")
         mem = ""
         if memory:
             facts = "\n".join(f"- {f['question']} -> {f['answer'][:200]}" for f in memory[-3:])
@@ -2089,11 +2169,15 @@ class Engine:
                             "source": sl.source,
                             "page": sl.page,
                             "heading": sl.heading,
+                            "case": self.index.case_of(i),
                             "quote": sent[:300],
                         }
                     )
             if enumerated:
-                lines = "\n".join(f'- "{e["quote"]}"[{e["eid"]}]' for e in enumerated)
+                lines = "\n".join(
+                    f'- {e["case"] + ": " if e["case"] else ""}"{e["quote"]}"[{e["eid"]}]'
+                    for e in enumerated
+                )
                 answer = (
                     (answer + "\n" if answer and status == "answered" else "")
                     + "All statements found:\n"
@@ -2112,6 +2196,7 @@ class Engine:
                     "source": s.source,
                     "page": s.page,
                     "heading": s.heading,
+                    "case": self.index.case_of(it.idx),
                     "quote": it.text[:300],
                 }
             )
@@ -4250,7 +4335,8 @@ def _print_result(r: dict[str, Any], verbose: bool) -> None:
     print(f"A [{r['status']}]: {r['answer']}")
     for c in r["citations"]:
         src = f"{c['source']} " if c.get("source") else ""
-        print(f"   [{c['eid']}] {src}page {c['page']} - {c['heading'] or '(untitled)'}")
+        case = f"{c['case']} - " if c.get("case") else ""
+        print(f"   [{c['eid']}] {src}page {c['page']} - {case}{c['heading'] or '(untitled)'}")
     v = r["verification"]
     print(
         f"   verified {v['supported']}/{v['claims']} claims; models {', '.join(r['models'])}; "

@@ -1285,3 +1285,59 @@ def test_list_of_items_is_split_into_subtasks() -> None:
         "What are the special magic numbers for red-fox-1, blue-owl-2, green-elk-3 and gray-cat-4?"
     )
     assert len(parts) == 4 and parts[0].endswith("red-fox-1?")
+
+
+_J1 = """REPORTABLE
+IN THE SUPREME COURT OF INDIA
+CIVIL APPELLATE JURISDICTION
+CIVIL APPEAL NO. 1234 OF 2025
+STATE OF KERALA & ORS.                    ...APPELLANT(S)
+VERSUS
+RAMESH KUMAR                              ...RESPONDENT(S)
+J U D G M E N T
+1. The writ petitions were filed nine years after the cause of action arose."""
+_J2 = """IN THE SUPREME COURT OF INDIA
+CRIMINAL APPEAL NOS. 45-46 OF 2025
+(Arising out of SLP (Crl.) No. 900 of 2024)
+SURESH YADAV                              ...APPELLANT
+VERSUS
+THE STATE OF UTTAR PRADESH               ...RESPONDENT
+O R D E R
+1. The appeal is dismissed as barred by limitation."""
+_J1_P2 = "2. The writ petitions are therefore dismissed on the ground of delay and laches."
+
+
+def test_case_titles_are_read_from_judgment_first_pages() -> None:
+    from longdoc.rm3 import case_title
+
+    assert (
+        case_title(_J1) == "STATE OF KERALA & Ors. v. RAMESH KUMAR (Civil Appeal No. 1234 of 2025)"
+    )
+    assert case_title(_J2) == (
+        "SURESH YADAV v. THE STATE OF UTTAR PRADESH (Criminal Appeal No. 45-46 of 2025)"
+    )
+    assert case_title("Section 3. The supplier versus the buyer.") is None
+
+
+def test_merged_judgments_cite_and_prompt_the_case_name() -> None:
+    idx = DocIndex.build("j", "merged.pdf", Document.from_pages([_J1, _J1_P2, _J2]))
+    later = next(i for i, s in enumerate(idx.slices) if "delay and laches" in s.text)
+    assert idx.case_of(later).startswith("STATE OF KERALA")  # page 2 inherits page 1's case
+    llm = LLMReasoner(FakeLLM("They were dismissed for delay and laches [E1]."), "fake")
+    r = Engine(idx, llm=llm, options=Options(full_context_chars=0)).ask(
+        "Why were the writ petitions dismissed for laches, and in which case?"
+    )
+    assert len(r["subtasks"]) == 1  # "laches, and in which case" is not a list of two items
+    assert "RAMESH KUMAR" in llm.client.prompts[0]
+    assert any(c["case"].startswith("STATE OF KERALA") for c in r["citations"])
+
+
+def test_table_of_contents_lines_rank_below_the_text() -> None:
+    from longdoc.rm3 import make_task, retrieve
+
+    doc = Document.from_pages(
+        ["11. Conclusion on limitation ............................ 37", _J1_P2 + " limitation"]
+    )
+    idx = DocIndex.build("t", "t", doc)
+    top = retrieve(idx, make_task("conclusion on limitation", idx), 5)[0]
+    assert "dismissed" in idx.slices[top.idx].text
