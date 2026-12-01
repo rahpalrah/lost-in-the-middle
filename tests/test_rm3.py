@@ -1137,3 +1137,21 @@ def test_scanned_pdfs_are_read_with_ocr(tmp_path: Path) -> None:
     assert (
         "30 days" in Engine(idx).ask("What is the notice period for Service Heron-552?")["answer"]
     )
+
+
+def test_entity_graph_links_entities_stated_together(
+    index: DocIndex, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    rels = index.neighbors("Kestrel-417")
+    assert any(
+        r["entity"] == "VX-5312" and "managed under the internal code" in r["relation"]
+        for r in rels
+    )
+    assert index.graph()["nodes"]["vx-5312"]["facts"]  # "...VX-5312 is 57 million dollars"
+    assert index.neighbors("no such thing") == []
+    from longdoc import rm3
+
+    doc = tmp_path / "c.txt"
+    doc.write_text("\n\n".join(PAGES))
+    assert rm3.main(["--store", str(tmp_path / "s"), "graph", str(doc), "Kestrel-417"]) == 0
+    assert "--is managed under the internal code--> VX-5312" in capsys.readouterr().out

@@ -500,6 +500,87 @@ class DocIndex:
     def search(self, terms: Sequence[str], k: int) -> list[tuple[int, float]]:
         return self.bm25.search(terms, k)
 
+    def graph(self) -> dict[str, Any]:
+        """Entity-relationship graph, built on first use and cached.
+
+        Nodes are named entities (codes such as "VX-5312", multi-word names, defined terms).
+        Two entities in one sentence are linked; the words between them become the relation
+        ("is managed under the internal code"). Numbers in a sentence become facts of its
+        entities. Rule-based: it shows what the text states side by side, not inferred meaning.
+        """
+        cached: dict[str, Any] | None = getattr(self, "_graph", None)
+        if cached is not None:
+            return cached
+        nodes: dict[str, dict[str, Any]] = {}
+        edges: list[dict[str, Any]] = []
+        for i, sl in enumerate(self.slices):
+            for sentence in split_sentences(sl.text):
+                ents = entities_in(sentence)
+                ents += [
+                    t
+                    for t in self.definitions
+                    if t in sentence.lower() and t not in {e.lower() for e in ents}
+                ]
+                if not ents:
+                    continue
+                low = sentence.lower()
+                for e in ents:
+                    node = nodes.setdefault(
+                        e.lower(), {"name": e, "mentions": 0, "slices": [], "facts": []}
+                    )
+                    node["mentions"] += 1
+                    if len(node["slices"]) < 50 and i not in node["slices"]:
+                        node["slices"].append(i)
+                    nums = _numbers(sentence) - _numbers(e)
+                    if nums and len(node["facts"]) < 20:
+                        node["facts"].append({"text": sentence[:240], "slice": i})
+                for a in range(len(ents)):
+                    for b in range(a + 1, len(ents)):
+                        ea, eb = ents[a].lower(), ents[b].lower()
+                        pa, pb = low.find(ea), low.find(eb)
+                        if pa < 0 or pb < 0 or ea in eb or eb in ea:
+                            continue
+                        first, second = (ents[a], ents[b]) if pa < pb else (ents[b], ents[a])
+                        between = low[min(pa, pb) + len(first) : max(pa, pb)].strip(" ,;:()\"'")
+                        words = between.split()
+                        relation = " ".join(words) if 0 < len(words) <= 10 else "mentioned with"
+                        edges.append(
+                            {"from": first, "to": second, "relation": relation, "slice": i}
+                        )
+        self._graph: dict[str, Any] = {"nodes": nodes, "edges": edges}
+        return self._graph
+
+    def neighbors(self, entity: str) -> list[dict[str, Any]]:
+        """Relations of ``entity`` (exact name, or a unique partial match)."""
+        g = self.graph()
+        key = entity.lower()
+        if key not in g["nodes"]:
+            matches = [k for k in g["nodes"] if key in k]
+            if len(matches) != 1:
+                return []
+            key = matches[0]
+        out = []
+        for e in g["edges"]:
+            if e["from"].lower() == key:
+                out.append(
+                    {
+                        "entity": e["to"],
+                        "relation": e["relation"],
+                        "direction": "out",
+                        "slice": e["slice"],
+                    }
+                )
+            elif e["to"].lower() == key:
+                out.append(
+                    {
+                        "entity": e["from"],
+                        "relation": e["relation"],
+                        "direction": "in",
+                        "slice": e["slice"],
+                    }
+                )
+        return out
+
     def defined_in(self, text: str, source: str = "") -> list[int]:
         """Slices defining any defined term used in ``text`` (same file first)."""
         low = text.lower()
@@ -692,6 +773,26 @@ def bridge(index: DocIndex, task: Task, cands: list[Cand], max_hops: int = 2) ->
                         continue
                     votes[bl] += 1
                     source.setdefault(bl, (c.idx, sent))
+        if not votes:  # fall back to the entity graph (relations stated anywhere in the document)
+            for ent in task.entities:
+                for nb in index.neighbors(ent):
+                    bl = nb["entity"].lower()
+                    if bl not in keys and bl not in task.aliases:
+                        votes[bl] += 1
+                        source.setdefault(
+                            bl,
+                            (
+                                nb["slice"],
+                                next(
+                                    (
+                                        s
+                                        for s in split_sentences(index.slices[nb["slice"]].text)
+                                        if bl in s.lower()
+                                    ),
+                                    index.slices[nb["slice"]].text,
+                                ),
+                            ),
+                        )
         found = False
         for alias, _n in votes.most_common(3):
             for i, _score in index.search(task.key_terms + tokenize(alias), 12):
@@ -3849,6 +3950,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Meaning-based retrieval: ollama:bge-m3 or local:PATH.gguf (default: none)",
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser(
+        "graph", help="Relations of a named entity (who/what it is linked to, with pages)"
+    )
+    p.add_argument("source")
+    p.add_argument("entity", nargs="?", help="Entity name (omit to list the most mentioned)")
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("memory", help="List or forget validated answers kept for a document")
     p.add_argument("source")
     p.add_argument("--forget", metavar="FACT_ID", help="Forget one fact")
@@ -3934,6 +4041,42 @@ def _run(args: argparse.Namespace) -> int:
         )
         return Engine(index, llm=llm, profile=profile, options=opts, **extra)
 
+    if args.cmd == "graph":
+        index = _load_index(store, args.source)
+        g = index.graph()
+        if not args.entity:
+            top = sorted(g["nodes"].values(), key=lambda n: -n["mentions"])[:30]
+            if args.json:
+                print(json.dumps(top, ensure_ascii=False))
+                return 0
+            print(f"{len(g['nodes'])} entities, {len(g['edges'])} relations. Most mentioned:")
+            for n in top:
+                print(f"  {n['name']}  ({n['mentions']} mentions)")
+            return 0
+        rels = index.neighbors(args.entity)
+        node = g["nodes"].get(args.entity.lower())
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "entity": args.entity,
+                        "relations": rels,
+                        "facts": node["facts"] if node else [],
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            return 0
+        if not rels and not node:
+            print(f"no entity matching {args.entity!r}")
+            return 1
+        for r in rels[:60]:
+            sl = index.slices[r["slice"]]
+            arrow = f"--{r['relation']}-->" if r["direction"] == "out" else f"<--{r['relation']}--"
+            print(f"  {args.entity} {arrow} {r['entity']}   ({sl.where()})")
+        for f in (node or {}).get("facts", [])[:10]:
+            print(f"  fact: {f['text']}   ({index.slices[f['slice']].where()})")
+        return 0
     if args.cmd == "memory":
         index = _load_index(store, args.source)
         kb = store.knowledge("local", index.doc_id)
