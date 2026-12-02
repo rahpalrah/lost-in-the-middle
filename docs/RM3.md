@@ -536,3 +536,21 @@ located; no prompt cut.
   and stay flat across depths.
 * Traditional RAG is the most accurate on these single-passage questions; RM3 is the fastest and
   wins on multi-passage and chained questions (RULER).
+
+### 16,000 tokens
+
+Same setup, Ollama context 20480; all 100 passages located; no prompt cut.
+
+| System | 0% | 25% | 50% | 75% | 100% | Total | Median time |
+|---|---|---|---|---|---|---|---|
+| Qwen reads the whole window | 12 | 13 | 16 | 15 | 16 | 72/100 | 10.6 s |
+| Traditional RAG + Qwen | 18 | 18 | 18 | 18 | 19 | 91/100 | 1.9 s |
+| RM3 + Qwen | 16 | 16 | 16 | 17 | 15 | 80/100 | 1.4 s |
+| Traditional RAG (no LLM) | 19 | 19 | 19 | 19 | 19 | 95/100 | < 60 ms |
+| RM3 (no LLM) | 15 | 15 | 15 | 15 | 16 | 76/100 | < 60 ms |
+
+Across 4,000 / 8,000 / 16,000 tokens the model reading the whole window scored 73 / 66 / 72: always
+the least accurate system and 8× slower than RM3 at 16,000 tokens, but with no classic middle dip.
+Qwen3 is trained for long contexts, and at these lengths its weak spot is the start of the window
+(12–13/20 at 0–25%), not the middle. Traditional RAG + Qwen (91 / 91 / 91) and RM3 + Qwen
+(78 / 83 / 80) do not depend on window size or depth.
