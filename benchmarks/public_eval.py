@@ -765,7 +765,7 @@ def run_lim_pdf(
     def case(w_tokens: int, depth: float, i: int) -> tuple[list[str], str, list[str]]:
         chars = int(w_tokens * _CHARS_PER_TOKEN)
         if checked:
-            item = checked[(i + int(depth * 97)) % len(checked)]
+            item = checked[i % len(checked)]  # same questions at every depth
             k = page_at.get(item["page"])
             if k is None:
                 raise SystemExit(f"page {item['page']} of a draft is not in {pdf}")
