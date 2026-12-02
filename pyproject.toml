@@ -103,5 +103,5 @@ warn_unreachable = true
 files = ["src", "tests"]
 
 [[tool.mypy.overrides]]
-module = ["pypdf.*", "fpdf.*", "llama_cpp.*", "reportlab.*"]
+module = ["pypdf.*", "fpdf.*", "llama_cpp.*", "reportlab.*", "numpy.*"]
 ignore_missing_imports = true

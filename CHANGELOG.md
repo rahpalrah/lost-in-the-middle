@@ -6,6 +6,56 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-02
+
+RM3 engine 1.5.6. Measured results for every change are in `docs/RM3.md`.
+
+### Added
+
+- **Public benchmark harness** (`benchmarks/public_eval.py`): lost in the middle, HotpotQA, MuSiQue,
+  RULER-style retrieval and tracing (to 64,000 words), LegalBench, CUAD and ablations, each
+  comparing RM3 with traditional RAG, with and without an LLM.
+- **`lim-pdf`**: lost in the middle on any PDF, with planted facts or questions you checked
+  (`--qa`), five systems (full context, traditional RAG and RM3, each with and without the
+  model), detection of prompts the model server silently cut, and a count of passages located.
+- **`rm3rag draft-qa`**: drafts questions with answers from your document for a person to check.
+- **Whole-document mode**: documents that fit (`--full-context-chars`, default 12000) go to the
+  LLM whole instead of being retrieved.
+- Judgment titles from "IN THE SUPREME COURT OF INDIA" pages are attached to passages, citations
+  and claim checks.
+- Collections (folder or zip) with per-file citations, list mode, meaning-based and hybrid
+  retrieval (Ollama `bge-m3` or a local GGUF model), definitions and entity graphs, a governed
+  knowledge base, parallel subtasks, OCR for scanned PDFs, an optional LLM judge of claims,
+  several server tokens, self-service keys and rate limits.
+- `scripts/merge_pdfs.py`: merge every PDF in a folder or zip into one.
+
+### Changed
+
+- Saved answers are replayed only when made by the same engine version.
+- Benchmarks run local models at a 4,096-token context by default (Phi-3.5 changes its answers
+  above that).
+- CI also checks that `rm3rag` answers a question with no key and no packages.
+
+### Fixed
+
+- Questions starting "Can", "Should", "Was" and similar no longer turn the first word into part
+  of a name ("Can Section 100 …"), which made RM3 reject every passage.
+- Words naming the kind of answer ("the date of", "the name of") are no longer required to occur
+  in the text.
+- "Rs.", "v.", "W.P.", "S.L.P.", "Ors." and other legal abbreviations no longer end sentences.
+- Trailing instructions ("Answer Yes or No first.") stay with their question; "laches, and in
+  which case" is no longer split into two questions.
+- Small-model citation styles ("(E2)", a citation after the full stop) are repaired, and the
+  opening Yes/No verdict is kept when its cited sentences support it.
+- Two-line party names keep their order; contents lines are down-ranked.
+- `rm3rag draft-qa … --n 100` no longer fails with "ambiguous option".
+- `lim-pdf --qa` keeps the answer passage inside the window at every depth, asks the same
+  questions at every depth, and scores answers on their key words.
+- Ollama requests send `max_tokens` and temperature 0; Qwen3 `<think>` blocks are removed;
+  requests to localhost bypass proxies.
+- CI: type errors in tests, reviewed security findings, and the zero-dependency check on
+  Python 3.10.
+
 ## [0.10.0] - 2026-11-30
 
 ### Added

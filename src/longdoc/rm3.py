@@ -2754,7 +2754,7 @@ def draft_questions(index: DocIndex, llm: Any, n: int, seed: int = 0) -> list[di
 
     Drafts are ``"status": "unchecked"``; only pairs a person marks "keep" or "fixed" count in bench.
     """
-    rng = random.Random(seed)
+    rng = random.Random(seed)  # nosec B311  # benchmark sampling, not security
     by_source: dict[str, list[int]] = defaultdict(list)
     for i, sl in enumerate(index.slices):
         if _NUM.search(sl.text) and _words(sl.text) > 25:
@@ -2837,7 +2837,10 @@ def make_llm(
         url = base_url or os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434") + "/v1"
         name = model or os.environ.get("RM3_OLLAMA_MODEL", "phi3.5")
         ollama = OpenAIClient(
-            api_key="ollama", base_url=url, token_param="max_tokens", temperature=0.0
+            api_key="ollama",
+            base_url=url,
+            token_param="max_tokens",
+            temperature=0.0,  # nosec B106  # a parameter name, not a password
         )
         # Qwen3 thinking models: the documented "/no_think" switch asks for a direct answer
         no_think = (
@@ -2920,7 +2923,7 @@ def ocr_pdf(data: bytes, pages: Sequence[int] | None = None, lang: str = "eng") 
 
     ``pages`` (1-based) limits the work to the pages without a text layer; ``None`` = every page.
     """
-    import subprocess
+    import subprocess  # nosec B404  # runs local OCR tools with fixed arguments
     import tempfile
 
     tools = ocr_tools()
@@ -2933,7 +2936,7 @@ def ocr_pdf(data: bytes, pages: Sequence[int] | None = None, lang: str = "eng") 
         pdf.write_bytes(data)
         numbered: list[tuple[int, Path]] = []
         if pages is None:
-            subprocess.run(
+            subprocess.run(  # nosec B603  # argument list, no shell; paths from the user's own files
                 [pdftoppm, "-r", "200", "-png", str(pdf), str(Path(tmp) / "pg")],
                 check=True,
                 capture_output=True,
@@ -2944,7 +2947,7 @@ def ocr_pdf(data: bytes, pages: Sequence[int] | None = None, lang: str = "eng") 
         else:
             for n in pages:
                 prefix = Path(tmp) / f"p{n}"
-                subprocess.run(
+                subprocess.run(  # nosec B603  # argument list, no shell; paths from the user's own files
                     [
                         pdftoppm,
                         "-r",
@@ -2965,7 +2968,7 @@ def ocr_pdf(data: bytes, pages: Sequence[int] | None = None, lang: str = "eng") 
                 numbered.append((n, prefix.with_suffix(".png")))
         for n, image in numbered:
             if image.exists():
-                done = subprocess.run(
+                done = subprocess.run(  # nosec B603  # argument list, no shell; paths from the user's own files
                     [tesseract, str(image), "stdout", "-l", lang],
                     capture_output=True,
                     timeout=600,
@@ -3341,7 +3344,7 @@ def make_suite(
     pages: list[tuple[int | None, str]], seed: int
 ) -> tuple[list[tuple[int | None, str]], list[Case]]:
     """Plant needles, distractors, multi-hop chains, a contradiction and a follow-up pair."""
-    rng = random.Random(seed)
+    rng = random.Random(seed)  # nosec B311  # benchmark sampling, not security
     names = rng.sample(_NAMES, len(_NAMES))
     used: set[str] = set()
 
@@ -4799,7 +4802,7 @@ def _remote_ask(args: argparse.Namespace) -> int:
         ).encode()
         req = urllib.request.Request(base + "/api/ask", data=body, headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=600) as resp:
+            with urllib.request.urlopen(req, timeout=600) as resp:  # nosec B310  # URL is the configured model server
                 r = json.loads(resp.read())
         except urllib.error.HTTPError as exc:
             print(f"error {exc.code}: {exc.read()[:300].decode(errors='replace')}", file=sys.stderr)

@@ -12,7 +12,7 @@ anthropic = pytest.importorskip("anthropic")
 httpx2 = pytest.importorskip("httpx2")
 fastapi = pytest.importorskip("fastapi")
 FastAPI = fastapi.FastAPI
-TestClient = pytest.importorskip("fastapi.testclient").TestClient
+TestClient: Any = pytest.importorskip("fastapi.testclient").TestClient
 
 from longdoc import DocumentService, RefusalError
 from longdoc.server import create_app, create_router
@@ -37,23 +37,23 @@ def service() -> DocumentService:
 
 
 @pytest.fixture
-def api(service: DocumentService) -> Iterator[TestClient]:
+def api(service: DocumentService) -> Iterator[Any]:
     with TestClient(create_app(service, api_key=TOKEN, max_upload_bytes=2_000_000)) as client:
         yield client
 
 
-def test_health_is_public(api: TestClient) -> None:
+def test_health_is_public(api: Any) -> None:
     assert api.get("/health").json()["status"] == "ok"
 
 
 @pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer wrong"}])
-def test_auth_required(api: TestClient, headers: dict[str, str]) -> None:
+def test_auth_required(api: Any, headers: dict[str, str]) -> None:
     r = api.get("/v1/documents", headers=headers)
     assert r.status_code == 401
     assert r.json()["error"] == "unauthorized"
 
 
-def test_text_document_flow(api: TestClient) -> None:
+def test_text_document_flow(api: Any) -> None:
     text = make_contract().text
     r = api.post("/v1/documents/text", json={"text": text, "id": "c1"}, headers=AUTH)
     assert r.status_code == 201, r.text
@@ -85,7 +85,7 @@ def test_text_document_flow(api: TestClient) -> None:
     assert api.get("/v1/documents/c1", headers=AUTH).json()["error"] == "not_found"
 
 
-def test_file_upload(api: TestClient) -> None:
+def test_file_upload(api: Any) -> None:
     files = {"file": ("notes.md", b"# Title\n\nThe fee is 500 dollars.", "text/markdown")}
     r = api.post("/v1/documents", files=files, data={"id": "notes"}, headers=AUTH)
     assert r.status_code == 201, r.text
@@ -100,15 +100,13 @@ def test_file_upload(api: TestClient) -> None:
         ("big.txt", b"x" * 2_000_001, 413, "too_large"),
     ],
 )
-def test_upload_errors(
-    api: TestClient, filename: str, content: bytes, status: int, code: str
-) -> None:
+def test_upload_errors(api: Any, filename: str, content: bytes, status: int, code: str) -> None:
     r = api.post("/v1/documents", files={"file": (filename, content)}, headers=AUTH)
     assert r.status_code == status
     assert r.json()["error"] == code
 
 
-def test_validation_errors(api: TestClient) -> None:
+def test_validation_errors(api: Any) -> None:
     assert api.post("/v1/documents/text", json={"text": ""}, headers=AUTH).status_code == 422
     r = api.post("/v1/documents/text", json={"text": "a", "id": "bad id"}, headers=AUTH)
     assert r.json()["error"] == "invalid_request"
@@ -117,7 +115,7 @@ def test_validation_errors(api: TestClient) -> None:
     )
 
 
-def _status_error(cls: type[anthropic.APIStatusError], status: int) -> anthropic.APIStatusError:
+def _status_error(cls: Any, status: int) -> Any:
     request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
     response = httpx2.Response(status, request=request, headers={"request-id": "req_up"})
     return cls("boom", response=response, body=None)
@@ -140,7 +138,7 @@ def _status_error(cls: type[anthropic.APIStatusError], status: int) -> anthropic
 )
 def test_upstream_errors_are_mapped(
     service: DocumentService,
-    api: TestClient,
+    api: Any,
     monkeypatch: pytest.MonkeyPatch,
     exc: Exception,
     status: int,
@@ -167,7 +165,7 @@ def test_router_mounts_into_existing_app(service: DocumentService) -> None:
         assert client.get("/longdoc/v1/documents/h").json()["id"] == "h"
 
 
-def test_openapi_schema(api: TestClient) -> None:
+def test_openapi_schema(api: Any) -> None:
     schema = api.get("/openapi.json").json()
     assert schema["info"]["license"]["name"] == "MIT"
     assert "/v1/documents/{document_id}/ask" in schema["paths"]

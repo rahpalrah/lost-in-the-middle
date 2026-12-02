@@ -1077,6 +1077,7 @@ def test_self_service_keys_from_the_accounts_file(tmp_path: Path) -> None:
     accounts_path = tmp_path / "accounts.json"
     store = AccountStore(accounts_path)
     _new, token = store.begin("ada@acme.io")
+    assert token is not None
     _email, user_key = store.verify(token)
     server, base = _serve(tmp_path, token="admin-key", accounts_file=str(accounts_path))
     try:

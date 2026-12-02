@@ -21,7 +21,7 @@ from longdoc.accounts import (
     email_kind,
     normalise_email,
 )
-from longdoc.api import LongDocApi
+from longdoc.api import ApiResponse, LongDocApi
 from longdoc.server import create_server
 
 
@@ -52,7 +52,9 @@ def make(tmp_path: Path, **kwargs: Any) -> tuple[LongDocApi, FakeMailer, Account
     return LongDocApi(DocumentService(), accounts=service), mailer, service
 
 
-def call(api: LongDocApi, method: str, path: str, body: Any = None, token: str | None = None):
+def call(
+    api: LongDocApi, method: str, path: str, body: Any = None, token: str | None = None
+) -> ApiResponse:
     headers = {"authorization": f"Bearer {token}"} if token else {}
     raw = b""
     if body is not None:
@@ -249,7 +251,8 @@ def test_dev_mode_returns_the_link_only_when_enabled(tmp_path: Path) -> None:
     assert "verify_url" in json.loads(
         call(api, "POST", "/v1/register", {"email": "a@acme.io"}).body
     )
-    api2, _, _ = make(tmp_path / "x" if (tmp_path / "x").mkdir() is None else tmp_path)
+    (tmp_path / "x").mkdir()
+    api2, _, _ = make(tmp_path / "x")
     assert "verify_url" not in json.loads(
         call(api2, "POST", "/v1/register", {"email": "b@acme.io"}).body
     )

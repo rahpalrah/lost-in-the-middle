@@ -348,7 +348,7 @@ def post_json(
         if attempt >= max_retries or (status and not _is_retryable(status, error)):
             raise error
         delay = error.retry_after if error.retry_after is not None else 0.5 * (2**attempt)
-        delay = min(delay, _RETRY_AFTER_CAP) + random.uniform(0, 0.25)
+        delay = min(delay, _RETRY_AFTER_CAP) + random.uniform(0, 0.25)  # nosec B311  # retry jitter, not security
         logger.warning("Provider call failed (%s); retrying in %.1fs", type(error).__name__, delay)
         sleep(delay)
         attempt += 1

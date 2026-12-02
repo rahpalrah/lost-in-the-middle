@@ -1,5 +1,6 @@
 # longdoc-qa (lost-in-the-middle)
 
+[![CI](https://github.com/rahpalrah/lost-in-the-middle/actions/workflows/ci.yml/badge.svg)](https://github.com/rahpalrah/lost-in-the-middle/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 ![Typed](https://img.shields.io/badge/typing-strict-informational)
@@ -56,25 +57,66 @@ Claude and OpenAI are called directly over HTTPS by the SDK itself (no vendor SD
 the built-in extractive engine answers by quoting the document, with citations, and says so when
 the document does not contain the answer.
 
-> **Status: alpha (0.8).** See [docs/QUALITY_REPORT.md](docs/QUALITY_REPORT.md) for what is and is
+> **Status: alpha (0.11).** See [docs/QUALITY_REPORT.md](docs/QUALITY_REPORT.md) for what is and is
 > not verified. The Claude and OpenAI request paths have been tested against local stand-in
 > servers only, never against the live services.
 
 ## RM3-RAG++: ask a whole PDF, measure the answers
 
-`rm3rag.py` is a single standard-library script that ingests a full PDF, answers from the CLI, a
-web page or an HTTP API, and benchmarks accuracy, latency and positional robustness on your own
-document against traditional RAG. It implements recursive decomposition, multi-hop dependency
-resolution, position-aware context orchestration, evidence-coverage checks, verification and
-session memory, with the built-in engine, a local model (Phi-3.5 via llama.cpp), Ollama or an API.
+`rm3rag` answers questions over long documents and collections with citations, using only the
+Python standard library. It breaks a question into parts, retrieves evidence for each, follows
+references between passages, orders the evidence for the model, checks every claim against its
+citations, and says NOT FOUND when the document does not contain the answer. It runs with the
+built-in engine (no model, no key), a local model (llama.cpp), Ollama, or an API.
+
+### Quick start
 
 ```bash
-python rm3rag.py ask contract.pdf "What is the notice period and the liability cap?" -v
-RM3_TOKEN=secret python rm3rag.py serve --host 0.0.0.0 --port 8080
-python rm3rag.py bench contract.pdf --seeds 3
+git clone https://github.com/rahpalrah/lost-in-the-middle && cd lost-in-the-middle
+pip install -e .                                   # or run python rm3rag.py with no install
+
+rm3rag ask contract.pdf "What is the notice period and the liability cap?" -v   # no model, offline
 ```
 
-Design mapping, measured results and limits: [docs/RM3.md](docs/RM3.md).
+With a local model through [Ollama](https://ollama.com) (global options go before the command):
+
+```bash
+ollama pull qwen3:4b-instruct
+rm3rag --llm ollama --model qwen3:4b-instruct ask judgments.pdf "Which cases were dismissed for delay?" -v
+```
+
+A web page and HTTP API, and a benchmark on your own document:
+
+```bash
+RM3_TOKEN=secret rm3rag serve --host 0.0.0.0 --port 8080
+rm3rag bench contract.pdf --seeds 3
+```
+
+### How it compares with traditional RAG
+
+Traditional RAG here means the usual pipeline: split the document into chunks, take the top few by
+similarity, give them to the model. All numbers are measured; the runs, settings and limits are in
+[docs/RM3.md](docs/RM3.md).
+
+| Test | Traditional RAG | RM3 |
+|---|---|---|
+| RULER, answer spread over several passages or a chain (multi-value, multi-query, variable tracing), 2,000–64,000 words | 0–2 of 10 | **10 of 10** |
+| RULER, one hidden fact (single needle, multi-key) | 10 of 10 | 10 of 10 |
+| 79 checked questions on Supreme Court judgments, Qwen3-4B, 4k/8k/16k-token windows | **91 / 91 / 91** of 100 | 78 / 83 / 80 of 100 |
+| Time per answer at 16,000 tokens, Qwen3-4B | 1.9 s | **1.4 s** |
+| HotpotQA, 40 questions, Phi-3.5 | 24 | 23 |
+| LegalBench, 60 questions, Phi-3.5 | not run | 50 (whole document: 52) |
+
+Reading every page with the model was the least accurate and slowest option in every window size
+(73 / 66 / 72 of 100; 10.6 s per answer at 16,000 tokens). Neither retrieval method lost accuracy
+as the window grew or with the answer's position.
+
+**Use RM3** when answers combine facts from several places: multi-part questions, comparisons,
+timelines, lists of every matching item, reference chains, collections of files, or when you need
+every claim checked against its source. **Traditional RAG is enough** for single-fact lookups, where
+it was slightly more accurate in our tests.
+
+Lost in the middle on your own PDF and questions: [docs/LOST_IN_THE_MIDDLE.md](docs/LOST_IN_THE_MIDDLE.md).
 
 ## Let people register for their own key
 

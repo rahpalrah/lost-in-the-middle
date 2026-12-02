@@ -225,7 +225,7 @@ class RemoteClient:
             if not transient or attempt >= self.max_retries:
                 raise error
             delay = error.retry_after if error.retry_after is not None else 0.5 * (2**attempt)
-            time.sleep(min(delay, 30.0) + random.uniform(0, 0.25))
+            time.sleep(min(delay, 30.0) + random.uniform(0, 0.25))  # nosec B311  # retry jitter, not security
             attempt += 1
 
 

@@ -573,14 +573,14 @@ class LongDocApi:
         text = _string(data, "text", required=True)
         source = _string(data, "source", required=False, max_chars=MAX_SOURCE_CHARS)
         doc_id = _string(data, "id", required=False)
-        assert text is not None
+        assert text is not None  # nosec B101  # type narrowing after a required field
         info = self.service.add_text(text, source=source, document_id=doc_id or None)
         return _json(201, info.to_dict())
 
     def _document(
         self, method: str, _h: Mapping[str, str], _b: bytes, doc_id: str | None
     ) -> ApiResponse:
-        assert doc_id is not None
+        assert doc_id is not None  # nosec B101  # type narrowing after a required field
         if method == "GET":
             return _json(200, self.service.get_info(doc_id).to_dict())
         if not self.service.delete(doc_id):
@@ -588,24 +588,24 @@ class LongDocApi:
         return ApiResponse(204)
 
     def _ask(self, _m: str, _h: Mapping[str, str], body: bytes, doc_id: str | None) -> ApiResponse:
-        assert doc_id is not None
+        assert doc_id is not None  # nosec B101  # type narrowing after a required field
         data = _check_fields(_loads(body), {"question", "strategy", "include_context_text"})
         question = _string(data, "question", required=True, max_chars=MAX_QUESTION_CHARS)
         strategy = _strategy(data.get("strategy"))
         include = data.get("include_context_text", False)
         if not isinstance(include, bool):
             raise ApiError(422, "invalid_request", "include_context_text: must be true or false.")
-        assert question is not None
+        assert question is not None  # nosec B101  # type narrowing after a required field
         answer = self.service.ask(doc_id, question, strategy=strategy)
         return _json(200, answer_to_dict(answer, include_context_text=include))
 
     def _retrieve(
         self, _m: str, _h: Mapping[str, str], body: bytes, doc_id: str | None
     ) -> ApiResponse:
-        assert doc_id is not None
+        assert doc_id is not None  # nosec B101  # type narrowing after a required field
         data = _check_fields(_loads(body), {"question"})
         question = _string(data, "question", required=True, max_chars=MAX_QUESTION_CHARS)
-        assert question is not None
+        assert question is not None  # nosec B101  # type narrowing after a required field
         sections = self.service.retrieve(doc_id, question)
         return _json(200, [section_to_dict(s, include_text=True) for s in sections])
 
