@@ -4447,7 +4447,7 @@ def _load_index(store: Store, source: str) -> DocIndex:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Command-line entry point (``rm3rag``)."""
-    ap = argparse.ArgumentParser(
+    ap = argparse.ArgumentParser(allow_abbrev=False,
         prog="rm3rag",
         description=__doc__.split("\n\n")[0],
         formatter_class=argparse.RawDescriptionHelpFormatter,
