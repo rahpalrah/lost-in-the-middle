@@ -1,0 +1,576 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>RM3-RAG++ Whitepaper</title>
+<style>
+  @page { size: A4; margin: 22mm 20mm 20mm 20mm; }
+  :root {
+    --ink: #1b1f24; --muted: #5a6370; --rule: #c9d0d8; --accent: #1f4e79;
+    --accent-soft: #e8eef5; --good: #1e6b3a; --bad: #9a2a2a; --bg: #ffffff;
+  }
+  html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font-family: "DejaVu Serif", Georgia, "Times New Roman", serif;
+         font-size: 10.2pt; line-height: 1.5; text-align: justify; hyphens: auto; }
+  h1, h2, h3, .sans, table, figcaption, .meta, .abstract-label, .kw, .callout-title {
+    font-family: Inter, "DejaVu Sans", Arial, sans-serif; }
+  h1 { font-size: 21pt; line-height: 1.2; margin: 0 0 6pt; color: var(--accent);
+       text-align: left; font-weight: 700; letter-spacing: -0.2pt; }
+  .subtitle { font-family: Inter, sans-serif; font-size: 11.5pt; color: var(--muted);
+              margin: 0 0 14pt; text-align: left; }
+  .meta { font-size: 9.5pt; text-align: left; border-top: 1.5pt solid var(--accent);
+          border-bottom: 0.6pt solid var(--rule); padding: 8pt 0; margin-bottom: 14pt; }
+  .meta .name { font-size: 12pt; font-weight: 700; color: var(--ink); }
+  .meta a { color: var(--accent); text-decoration: none; }
+  .meta .row { margin-top: 2pt; color: var(--muted); }
+  h2 { font-size: 13pt; color: var(--accent); margin: 18pt 0 6pt; padding-bottom: 3pt;
+       border-bottom: 0.6pt solid var(--rule); text-align: left; break-after: avoid; }
+  h3 { font-size: 10.8pt; margin: 12pt 0 4pt; color: var(--ink); text-align: left; break-after: avoid; }
+  p { margin: 0 0 7pt; orphans: 3; widows: 3; }
+  ul, ol { margin: 0 0 8pt 16pt; padding: 0; }
+  li { margin: 0 0 3pt; }
+  .abstract { background: var(--accent-soft); border-left: 3pt solid var(--accent);
+              padding: 10pt 12pt; margin: 0 0 10pt; }
+  .abstract-label { font-weight: 700; font-size: 9.5pt; letter-spacing: 1pt;
+                    text-transform: uppercase; color: var(--accent); margin-bottom: 4pt; }
+  .kw { font-size: 9pt; color: var(--muted); text-align: left; margin-bottom: 4pt; }
+  .kw b { color: var(--ink); }
+  table { width: 100%; border-collapse: collapse; font-size: 8.6pt; margin: 6pt 0 4pt;
+          text-align: left; line-height: 1.35; }
+  table { break-inside: avoid; } table.split { break-inside: auto; } tr { break-inside: avoid; } thead { display: table-header-group; }
+  thead th { background: var(--accent); color: #fff; font-weight: 600; padding: 4.5pt 6pt;
+             vertical-align: bottom; }
+  tbody td { padding: 4pt 6pt; border-bottom: 0.5pt solid var(--rule); vertical-align: top; }
+  tbody tr:nth-child(even) td { background: #f6f8fa; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td.best { font-weight: 700; color: var(--good); }
+  td.worst { color: var(--bad); }
+  figure { margin: 8pt 0 10pt; break-inside: avoid; text-align: center; }
+  figure svg { width: 94%; height: auto; }
+  figcaption, .tcap { font-size: 8.6pt; color: var(--muted); text-align: left; margin-top: 4pt; }
+  .tcap { margin: 10pt 0 0; font-weight: 600; color: var(--ink); break-after: avoid; }
+  .tcap span { font-weight: 400; color: var(--muted); }
+  .callout { border: 0.6pt solid var(--rule); border-radius: 3pt; padding: 8pt 10pt;
+             margin: 8pt 0 10pt; break-inside: avoid; background: #fbfcfd; }
+  .callout-title { font-weight: 700; font-size: 9.5pt; color: var(--accent); margin-bottom: 3pt; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10pt; }
+  .eq { font-family: "DejaVu Serif", serif; text-align: center; margin: 6pt 0 8pt; font-style: italic; }
+  code { font-family: "DejaVu Sans Mono", monospace; font-size: 8.4pt; background: #f2f4f7;
+         padding: 0 2pt; border-radius: 2pt; }
+  .refs { font-size: 8.8pt; text-align: left; }
+  .refs li { margin-bottom: 4pt; }
+  .pagebreak { break-before: page; }
+  .small { font-size: 8.8pt; color: var(--muted); }
+</style>
+</head>
+<body>
+
+<h1>RM3-RAG++: Recursive, Memory-Augmented Retrieval with Position-Aware Context Orchestration for Question Answering over Long Documents</h1>
+<p class="subtitle">Design, implementation and measured comparison with traditional retrieval-augmented generation and full-context prompting</p>
+
+<div class="meta">
+  <div class="name">Rahul Agnihotri</div>
+  <div class="row">Email: <a href="mailto:rahul.gnihotri@gmail.com">rahul.gnihotri@gmail.com</a>
+    &nbsp;·&nbsp; ORCID: <a href="https://orcid.org/0009-0009-9645-1386">0009-0009-9645-1386</a></div>
+  <div class="row">Whitepaper · December 2026 · Software: longdoc-qa 0.11.0 (RM3 engine 1.5.6), MIT licence,
+    <a href="https://github.com/rahpalrah/lost-in-the-middle">github.com/rahpalrah/lost-in-the-middle</a></div>
+</div>
+
+<div class="abstract">
+  <div class="abstract-label">Abstract</div>
+  <p>Large language models answer questions about long documents poorly when the document is placed in the
+  prompt whole: accuracy falls as the context grows and depends on where the relevant text sits (the
+  “lost in the middle” effect), cost and latency grow with every page sent, and answers are hard to verify.
+  Traditional retrieval-augmented generation (RAG) reduces the context to a few similar chunks, but it
+  fails when an answer is spread over several passages or must be reached through a chain of references.
+  This paper presents <b>RM3-RAG++</b>, an open-source, dependency-free system that decomposes a question
+  into focused subtasks, retrieves fine-grained evidence for each, resolves multi-hop dependencies through
+  aliases and a document reference graph, checks evidence coverage, orders the selected evidence for the
+  model, and verifies every claim against the passage it cites. We evaluate it against traditional RAG and
+  full-context prompting on eight datasets, including a collection of legal case judgements with 79
+  verified questions, using two small local models (Phi-3.5-mini and Qwen3-4B). On RULER-style tasks whose
+  answers span several passages or a chain, RM3 scores 10/10 at every length from 2,000 to 64,000 words
+  while traditional RAG scores 0–2/10. On legal case judgements, both retrieval systems keep their accuracy
+  as the window grows from 4,000 to 16,000 tokens, while the model reading the whole window is the least
+  accurate and up to 8× slower than RM3. Traditional RAG remains slightly more accurate on single-passage
+  lookups. We report all results, including the unfavourable ones, with confidence intervals.</p>
+</div>
+<p class="kw"><b>Keywords:</b> retrieval-augmented generation; long-context question answering; lost in the middle;
+multi-hop retrieval; question decomposition; claim verification; legal documents; small language models</p>
+
+<h2>1. Introduction</h2>
+<p>Organisations increasingly ask language models questions about long documents: contracts, policies,
+technical manuals and legal case judgements running to hundreds or thousands of pages. Context windows of
+modern models are large enough to hold such documents, which makes it tempting to send the whole text with
+every question. In practice this is expensive, slow and unreliable. Models do not use long contexts
+uniformly: information near the start and end of a prompt is used better than information in the middle
+[1], and accuracy degrades as irrelevant text accumulates, an effect often called context rot [2].</p>
+<p>Retrieval-augmented generation [3] addresses cost and length by sending only the passages most similar to
+the question. It works well when one passage contains the answer. It works poorly when the answer combines
+facts from several places (“the notice period <i>and</i> the liability cap”), when a fact must be found
+through an alias or a cross-reference (“the rate in Schedule C”), or when the question asks for every
+matching item. In these cases the top-k most similar chunks rarely contain all the evidence, and nothing
+in the pipeline notices that something is missing.</p>
+<p>RM3-RAG++ (Recursive Multi-Model Memory-Augmented RAG with Position-Aware Context Orchestration; “RM3”
+below) treats long-document question answering as a sequence of explicit, checkable steps rather than a
+single retrieval. This paper describes its architecture and workflow, explains how each step addresses a
+specific failure of full-context prompting or traditional RAG, and reports a measured comparison on public
+benchmarks and on a collection of legal case judgements.</p>
+
+<h2>2. Problem statement</h2>
+<p>Given a long document <i>D</i> (or a collection of documents) and a natural-language question <i>q</i>, the
+goal is an answer that is <b>correct</b>, <b>grounded</b> (every claim traceable to a cited passage of
+<i>D</i>), <b>complete</b> (all parts of a multi-part question answered), <b>honest</b> (“not found” when
+<i>D</i> does not contain the answer) and <b>affordable</b> (bounded tokens and latency, runnable on modest
+hardware). Existing approaches fail these requirements in distinct ways:</p>
+<table class="split">
+  <thead><tr><th style="width:22%">Failure</th><th style="width:39%">Full-context prompting</th><th>Traditional RAG (top-k chunks)</th></tr></thead>
+  <tbody>
+    <tr><td>Position sensitivity</td><td>Accuracy depends on where the answer sits in a long prompt [1].</td><td>Largely avoided: the model reads a short context.</td></tr>
+    <tr><td>Context rot</td><td>Accuracy falls as the prompt grows with irrelevant text [2].</td><td>Avoided for short contexts.</td></tr>
+    <tr><td>Multi-part questions</td><td>Possible in principle, but one generation must cover every part.</td><td>One retrieval for the whole question; evidence for some parts is often missing.</td></tr>
+    <tr><td>Multi-hop and references</td><td>The chain must be found inside a long prompt.</td><td>The second hop is not similar to the question, so it is not retrieved.</td></tr>
+    <tr><td>Completeness (“every…”)</td><td>Unreliable over long texts.</td><td>Top-k caps the number of items found.</td></tr>
+    <tr><td>Verification</td><td>No link from claims to sources.</td><td>Chunks are cited, but claims are not checked against them.</td></tr>
+    <tr><td>Cost and latency</td><td>Every question pays for the whole document.</td><td>Low.</td></tr>
+  </tbody>
+</table>
+<p>RM3 targets the two failures traditional RAG leaves open, multi-part and multi-hop evidence, without
+giving up RAG’s advantages in cost, latency and position robustness, and adds explicit coverage checking
+and claim verification.</p>
+
+<h2>3. Proposed architecture</h2>
+<p>RM3 has an offline ingestion stage, which turns documents into an index, and an online answering stage,
+which runs per question. Figure 1 shows the components; Section 4 follows one question through them.</p>
+
+<figure>
+<svg viewBox="0 0 760 470" xmlns="http://www.w3.org/2000/svg" font-family="Inter, DejaVu Sans, Arial, sans-serif">
+  <defs>
+    <marker id="ar" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#4a5563"/></marker>
+  </defs>
+  <!-- ingestion band -->
+  <rect x="10" y="10" width="740" height="120" rx="6" fill="#f3f6f9" stroke="#c9d0d8"/>
+  <text x="22" y="30" font-size="12" font-weight="700" fill="#1f4e79">OFFLINE: INGESTION (once per document or collection)</text>
+  <g font-size="10.5" text-anchor="middle">
+    <rect x="25" y="45" width="120" height="66" rx="5" fill="#fff" stroke="#1f4e79"/>
+    <text x="85" y="68" font-weight="700">Documents</text><text x="85" y="83">PDF, text, folder,</text><text x="85" y="97">zip collection</text>
+    <rect x="170" y="45" width="130" height="66" rx="5" fill="#fff" stroke="#1f4e79"/>
+    <text x="235" y="68" font-weight="700">Reader + OCR</text><text x="235" y="83">built-in PDF reader;</text><text x="235" y="97">OCR for scanned pages</text>
+    <rect x="325" y="45" width="130" height="66" rx="5" fill="#fff" stroke="#1f4e79"/>
+    <text x="390" y="68" font-weight="700">Fine slicing</text><text x="390" y="83">~80-word sentence-</text><text x="390" y="97">aligned slices + pages</text>
+    <rect x="480" y="45" width="120" height="66" rx="5" fill="#fff" stroke="#1f4e79"/>
+    <text x="540" y="68" font-weight="700">Index</text><text x="540" y="83">BM25; optional</text><text x="540" y="97">embeddings (hybrid)</text>
+    <rect x="620" y="45" width="118" height="66" rx="5" fill="#fff" stroke="#1f4e79"/>
+    <text x="679" y="64" font-weight="700">Document graph</text><text x="679" y="79">references, entities,</text><text x="679" y="92">definitions,</text><text x="679" y="105">case titles</text>
+  </g>
+  <g stroke="#4a5563" stroke-width="1.3" marker-end="url(#ar)">
+    <line x1="145" y1="78" x2="168" y2="78"/><line x1="300" y1="78" x2="323" y2="78"/>
+    <line x1="455" y1="78" x2="478" y2="78"/><line x1="600" y1="78" x2="618" y2="78"/>
+  </g>
+  <!-- online band -->
+  <rect x="10" y="145" width="740" height="315" rx="6" fill="#fbfcfd" stroke="#c9d0d8"/>
+  <text x="22" y="165" font-size="12" font-weight="700" fill="#1f4e79">ONLINE: ANSWERING (per question)</text>
+  <g font-size="10.5" text-anchor="middle">
+    <rect x="25" y="180" width="110" height="52" rx="5" fill="#e8eef5" stroke="#1f4e79"/>
+    <text x="80" y="202" font-weight="700">Question</text><text x="80" y="217">+ session memory</text>
+    <rect x="160" y="180" width="130" height="52" rx="5" fill="#fff" stroke="#1f4e79"/>
+    <text x="225" y="202" font-weight="700">Decomposition</text><text x="225" y="217">focused subtasks</text>
+    <rect x="315" y="180" width="140" height="52" rx="5" fill="#fff" stroke="#1f4e79"/>
+    <text x="385" y="202" font-weight="700">Retrieval per subtask</text><text x="385" y="217">recall + coverage rerank</text>
+    <rect x="480" y="180" width="130" height="52" rx="5" fill="#fff" stroke="#1f4e79"/>
+    <text x="545" y="202" font-weight="700">Dependency resolution</text><text x="545" y="217">bridging + graph hops</text>
+    <rect x="635" y="180" width="103" height="52" rx="5" fill="#fff" stroke="#1f4e79"/>
+    <text x="686" y="202" font-weight="700">Coverage map</text><text x="686" y="217">gaps → re-search</text>
+
+    <rect x="635" y="270" width="103" height="58" rx="5" fill="#fff" stroke="#1f4e79"/>
+    <text x="686" y="292" font-weight="700">PACO</text><text x="686" y="306">select, compress,</text><text x="686" y="319">order by P(x)</text>
+    <rect x="480" y="270" width="130" height="58" rx="5" fill="#fff" stroke="#1f4e79"/>
+    <text x="545" y="292" font-weight="700">Reasoner</text><text x="545" y="306">extractive engine</text><text x="545" y="319">or LLM (routed)</text>
+    <rect x="315" y="270" width="140" height="58" rx="5" fill="#fff" stroke="#1f4e79"/>
+    <text x="385" y="292" font-weight="700">Verification</text><text x="385" y="306">claims vs. cited text;</text><text x="385" y="319">conflicts; repair</text>
+    <rect x="160" y="270" width="130" height="58" rx="5" fill="#fff" stroke="#1f4e79"/>
+    <text x="225" y="292" font-weight="700">Synthesis</text><text x="225" y="306">merge subtask</text><text x="225" y="319">findings</text>
+    <rect x="25" y="270" width="110" height="58" rx="5" fill="#e3f1e7" stroke="#1e6b3a"/>
+    <text x="80" y="292" font-weight="700">Answer</text><text x="80" y="306">citations, pages,</text><text x="80" y="319">or NOT FOUND</text>
+
+    <rect x="160" y="372" width="295" height="62" rx="5" fill="#fff" stroke="#8a95a3" stroke-dasharray="4 3"/>
+    <text x="307" y="394" font-weight="700">Memory and knowledge base</text>
+    <text x="307" y="409">only verified, conflict-free answers written back;</text>
+    <text x="307" y="423">keyed by engine version and access token</text>
+    <rect x="480" y="372" width="258" height="62" rx="5" fill="#fff" stroke="#8a95a3" stroke-dasharray="4 3"/>
+    <text x="609" y="394" font-weight="700">Whole-document mode</text>
+    <text x="609" y="409">documents that fit (≤ 12,000 chars) go to the</text>
+    <text x="609" y="423">LLM whole, with evidence ids kept for checks</text>
+  </g>
+  <g stroke="#4a5563" stroke-width="1.3" fill="none" marker-end="url(#ar)">
+    <line x1="135" y1="206" x2="158" y2="206"/><line x1="290" y1="206" x2="313" y2="206"/>
+    <line x1="455" y1="206" x2="478" y2="206"/><line x1="610" y1="206" x2="633" y2="206"/>
+    <line x1="686" y1="232" x2="686" y2="268"/>
+    <line x1="635" y1="299" x2="612" y2="299"/><line x1="480" y1="299" x2="457" y2="299"/>
+    <line x1="315" y1="299" x2="292" y2="299"/><line x1="160" y1="299" x2="137" y2="299"/>
+    <path d="M225 328 L225 370"/>
+    <path d="M160 403 L17 403 L17 206 L23 206"/>
+  </g>
+  <path d="M686 180 C686 160 420 160 400 178" stroke="#9a2a2a" stroke-width="1.2" fill="none" stroke-dasharray="4 3" marker-end="url(#ar)"/>
+  <text x="560" y="158" font-size="9.5" fill="#9a2a2a" text-anchor="middle">coverage gap: targeted recursive pass</text>
+  <path d="M540 111 L540 140 L410 140 L395 178" stroke="#8a95a3" stroke-width="1.1" fill="none" stroke-dasharray="3 3" marker-end="url(#ar)"/>
+  <path d="M679 111 L679 140 L560 140 L548 178" stroke="#8a95a3" stroke-width="1.1" fill="none" stroke-dasharray="3 3" marker-end="url(#ar)"/>
+</svg>
+<figcaption><b>Figure 1.</b> RM3-RAG++ architecture. The offline stage builds a slice index and a document graph; the
+online stage answers each question through decomposition, retrieval, dependency resolution, coverage
+checking, context orchestration (PACO), reasoning, verification and synthesis.</figcaption>
+</figure>
+
+<h3>3.1 Ingestion</h3>
+<p>A built-in PDF reader extracts text page by page; scanned pages are detected and passed to OCR when the
+tools are installed. Text is cut into <b>fine slices</b> of about 80 words aligned to sentence boundaries
+and kept inside their headed sections, each with its page number. A sentence splitter that understands
+legal abbreviations (for example “Rs.”, “v.”, “W.P.”, “S.L.P.”, “Ors.”) prevents false sentence breaks.
+The slices are indexed for BM25 recall, optionally with vector embeddings for hybrid (lexical plus
+meaning-based) retrieval. A lightweight <b>document graph</b> links slices to the sections they reference
+(“Section 12.3”, “Schedule C”), records defined terms and entities, and attaches the case title to every
+slice of a legal case judgement so that evidence from different cases is never confused.</p>
+
+<h3>3.2 Answering components</h3>
+<ol>
+  <li><b>Memory rewrite.</b> A follow-up such as “and its liability cap?” is completed from the last
+  verified entities of the session.</li>
+  <li><b>Decomposition.</b> Multi-part and list questions become one subtask per part, each answered in its
+  own small context; trailing instructions (“Answer Yes or No first.”) stay attached to every subtask.</li>
+  <li><b>Retrieval per subtask.</b> BM25 recall followed by a rerank on inverse-document-frequency-weighted
+  term coverage, entity match and phrase match; table-of-contents lines are down-weighted.</li>
+  <li><b>Dependency resolution.</b> <i>Bridging</i> uses an alias or code found next to an entity in one
+  slice to fetch the fact stated about the alias elsewhere; <i>graph expansion</i> pulls in the sections a
+  retrieved slice refers to; reference chains are followed for tracing questions.</li>
+  <li><b>Evidence coverage mapping.</b> Each subtask has a checklist of mandatory evidence (entities and key
+  terms) marked retrieved, injected and evaluated; gaps trigger targeted recursive passes up to a depth limit.</li>
+  <li><b>Position-Aware Context Orchestration (PACO).</b> Mandatory evidence first, then greedy selection
+  within a token budget, sentence compression with originals kept addressable, and placement by a per-model
+  positional-effectiveness curve <i>P</i>(<i>x</i>) learned by the benchmark tool (Section 3.3).</li>
+  <li><b>Reasoning.</b> A deterministic extractive engine (no model, no key) or an LLM, local or hosted, is
+  routed per subtask. The LLM must cite evidence ids or answer NOT FOUND.</li>
+  <li><b>Verification and repair.</b> Every numeric or cited claim must appear in the evidence it cites;
+  citations outside the context are rejected; small-model citation styles are normalised; unsupported
+  claims are re-cited to the smallest set of passages that states them, or removed. Contradictory values
+  are reported with both citations.</li>
+  <li><b>Synthesis and memory.</b> Subtask findings are merged into one answer with citations and page
+  numbers. Only verified, fully covered, conflict-free answers are written to memory and the knowledge
+  base, keyed by engine version so answers from older engines are never replayed.</li>
+</ol>
+
+<h3>3.3 Context selection objective</h3>
+<p>For a subtask with candidate evidence items <i>e<sub>i</sub></i>, each with relevance <i>R<sub>i</sub></i>,
+quality <i>Q<sub>i</sub></i> and token cost <i>t<sub>i</sub></i>, PACO selects the set <i>S</i> that greedily
+maximises</p>
+<p class="eq">Σ<sub>i∈S</sub> R<sub>i</sub>Q<sub>i</sub> − λ Σ<sub>i∈S</sub> t<sub>i</sub> − μ · redundancy(S) &nbsp; subject to &nbsp; Σ<sub>i∈S</sub> t<sub>i</sub> ≤ B,</p>
+<p>after first admitting all mandatory evidence, then orders <i>S</i> to maximise
+Σ R<sub>i</sub> P(x<sub>i</sub>) Q<sub>i</sub>, where <i>P</i>(<i>x</i>) is the model’s measured accuracy when the
+decisive evidence is at relative position <i>x</i>. The curve is measured per model by placing the correct
+evidence at the start, middle or end of a ten-item context.</p>
+
+<h3>3.4 Implementation</h3>
+<p>RM3 is implemented in Python 3.10+ using only the standard library, as part of the longdoc-qa package
+(MIT licence). It provides a command-line tool (<code>rm3rag</code>), a web page and HTTP API with per-user
+tokens and rate limits, and a benchmark tool. Local models run through llama.cpp or Ollama; hosted models
+through their HTTP APIs. The package has 354 automated tests and continuous integration on Python
+3.10–3.13, and is distributed as a Python package and a Docker image.</p>
+
+<h2>4. Workflow design</h2>
+<p>Figure 2 follows one question through the system, from arrival to a verified answer. Steps 3 to 7 run
+for each subtask, in parallel when an LLM is used.</p>
+
+<figure>
+<svg viewBox="0 0 760 520" xmlns="http://www.w3.org/2000/svg" font-family="Inter, DejaVu Sans, Arial, sans-serif">
+  <defs><marker id="a2" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#4a5563"/></marker></defs>
+  <g font-size="10.5">
+    <!-- step boxes -->
+    <g>
+      <rect x="40" y="10" width="380" height="40" rx="20" fill="#e8eef5" stroke="#1f4e79"/>
+      <text x="230" y="27" text-anchor="middle" font-weight="700">1 · Question arrives (CLI, web page or API)</text>
+      <text x="230" y="41" text-anchor="middle" fill="#5a6370">session and access token identified</text>
+    </g>
+    <g>
+      <rect x="40" y="65" width="380" height="40" rx="5" fill="#fff" stroke="#1f4e79"/>
+      <text x="230" y="82" text-anchor="middle" font-weight="700">2 · Memory rewrite and decomposition</text>
+      <text x="230" y="96" text-anchor="middle" fill="#5a6370">follow-up completed; question split into subtasks</text>
+    </g>
+    <rect x="25" y="118" width="410" height="250" rx="6" fill="#f7f9fb" stroke="#8a95a3" stroke-dasharray="5 3"/>
+    <text x="35" y="134" font-size="9.5" font-weight="700" fill="#5a6370">FOR EACH SUBTASK</text>
+    <g>
+      <rect x="40" y="142" width="380" height="40" rx="5" fill="#fff" stroke="#1f4e79"/>
+      <text x="230" y="159" text-anchor="middle" font-weight="700">3 · Retrieve evidence</text>
+      <text x="230" y="173" text-anchor="middle" fill="#5a6370">BM25 / hybrid recall, coverage rerank, same-case filter</text>
+    </g>
+    <g>
+      <rect x="40" y="194" width="380" height="40" rx="5" fill="#fff" stroke="#1f4e79"/>
+      <text x="230" y="211" text-anchor="middle" font-weight="700">4 · Resolve dependencies</text>
+      <text x="230" y="225" text-anchor="middle" fill="#5a6370">aliases, cross-references, reference chains</text>
+    </g>
+    <g>
+      <polygon points="230,246 400,272 230,298 60,272" fill="#fff7e6" stroke="#b7791f"/>
+      <text x="230" y="269" text-anchor="middle" font-weight="700">5 · All mandatory evidence found?</text>
+      <text x="230" y="283" text-anchor="middle" fill="#5a6370">coverage map</text>
+    </g>
+    <g>
+      <rect x="40" y="310" width="380" height="44" rx="5" fill="#fff" stroke="#1f4e79"/>
+      <text x="230" y="328" text-anchor="middle" font-weight="700">6–7 · Orchestrate context (PACO) and reason</text>
+      <text x="230" y="342" text-anchor="middle" fill="#5a6370">budgeted selection, ordering by P(x); cite ids or NOT FOUND</text>
+    </g>
+    <g>
+      <rect x="40" y="382" width="380" height="40" rx="5" fill="#fff" stroke="#1f4e79"/>
+      <text x="230" y="399" text-anchor="middle" font-weight="700">8 · Verify and repair claims</text>
+      <text x="230" y="413" text-anchor="middle" fill="#5a6370">numbers and quotes must occur in the cited passages</text>
+    </g>
+    <g>
+      <rect x="40" y="434" width="380" height="40" rx="5" fill="#fff" stroke="#1f4e79"/>
+      <text x="230" y="451" text-anchor="middle" font-weight="700">9 · Synthesise and report</text>
+      <text x="230" y="465" text-anchor="middle" fill="#5a6370">merged answer, conflicts surfaced, coverage table</text>
+    </g>
+    <g>
+      <rect x="40" y="486" width="380" height="30" rx="15" fill="#e3f1e7" stroke="#1e6b3a"/>
+      <text x="230" y="505" text-anchor="middle" font-weight="700">10 · Answer with citations and pages; verified answers saved</text>
+    </g>
+  </g>
+  <g stroke="#4a5563" stroke-width="1.3" marker-end="url(#a2)" fill="none">
+    <line x1="230" y1="50" x2="230" y2="63"/><line x1="230" y1="105" x2="230" y2="140"/>
+    <line x1="230" y1="182" x2="230" y2="192"/><line x1="230" y1="234" x2="230" y2="244"/>
+    <line x1="230" y1="298" x2="230" y2="308"/><line x1="230" y1="354" x2="230" y2="380"/>
+    <line x1="230" y1="422" x2="230" y2="432"/><line x1="230" y1="474" x2="230" y2="484"/>
+  </g>
+  <path d="M400 272 L445 272 L445 162 L422 162" stroke="#9a2a2a" stroke-width="1.3" fill="none" marker-end="url(#a2)"/>
+  <text x="452" y="222" font-size="9.5" fill="#9a2a2a">no: targeted</text>
+  <text x="452" y="235" font-size="9.5" fill="#9a2a2a">re-search</text>
+  <text x="452" y="248" font-size="9.5" fill="#9a2a2a">(bounded depth)</text>
+  <text x="238" y="306" font-size="9.5" fill="#1e6b3a">yes</text>
+  <!-- right column: what each step prevents -->
+  <g font-size="9.6">
+    <rect x="510" y="10" width="240" height="506" rx="6" fill="#fbfcfd" stroke="#c9d0d8"/>
+    <text x="522" y="30" font-weight="700" fill="#1f4e79" font-size="10.5">Failure each step prevents</text>
+    <text x="522" y="88" font-weight="700">2</text><text x="536" y="88">missing parts of multi-part</text><text x="536" y="101">questions; lost follow-up context</text>
+    <text x="522" y="163" font-weight="700">3</text><text x="536" y="163">long-prompt position effects and</text><text x="536" y="176">context rot; cross-case mix-ups</text>
+    <text x="522" y="215" font-weight="700">4</text><text x="536" y="215">second hop not similar to the</text><text x="536" y="228">question, so never retrieved</text>
+    <text x="522" y="268" font-weight="700">5</text><text x="536" y="268">silent gaps: answering from</text><text x="536" y="281">incomplete evidence</text>
+    <text x="522" y="330" font-weight="700">6–7</text><text x="545" y="330">wasted budget, redundant text,</text><text x="545" y="343">decisive evidence in weak position</text>
+    <text x="522" y="402" font-weight="700">8</text><text x="536" y="402">hallucinated numbers, wrong or</text><text x="536" y="415">missing citations</text>
+    <text x="522" y="454" font-weight="700">9</text><text x="536" y="454">hidden contradictions between</text><text x="536" y="467">passages</text>
+    <text x="522" y="505" font-weight="700">10</text><text x="545" y="505">stale or unverified memory</text>
+  </g>
+  <g stroke="#c9d0d8" stroke-width="1" stroke-dasharray="2 3">
+    <line x1="422" y1="85" x2="508" y2="92"/><line x1="422" y1="162" x2="508" y2="168"/>
+    <line x1="422" y1="214" x2="508" y2="220"/><line x1="402" y1="272" x2="508" y2="273"/>
+    <line x1="422" y1="332" x2="508" y2="335"/><line x1="422" y1="402" x2="508" y2="407"/>
+    <line x1="422" y1="454" x2="508" y2="459"/><line x1="422" y1="501" x2="508" y2="501"/>
+  </g>
+</svg>
+<figcaption><b>Figure 2.</b> Workflow for one question. Steps 3–7 run per subtask; a coverage gap (step 5) triggers a
+targeted re-search before any answer is written. The right column names the failure each step prevents.</figcaption>
+</figure>
+
+<h3>4.1 Worked example</h3>
+<div class="callout">
+  <div class="callout-title">Question: “What is the notice period and the liability cap for Project Kestrel-417?”</div>
+  <p style="margin:0">Decomposition yields two subtasks, each carrying the qualifier “for Project Kestrel-417”. The
+  first finds the notice period directly. For the second, retrieval finds a slice stating that Kestrel-417 is
+  billed under code VX-5312, and bridging uses that code to fetch the slice that states the cap for VX-5312;
+  the graph adds the schedule the clause refers to. The coverage map confirms both mandatory items, PACO
+  orders the evidence, the reasoner answers each subtask with citations, and verification checks that both
+  numbers occur in the cited passages. A traditional RAG pipeline retrieves the chunks most similar to the
+  whole question, which usually contain the notice period but not the slice about VX-5312.</p>
+</div>
+
+<h2>5. How RM3 addresses the problem</h2>
+<table>
+  <thead><tr><th style="width:26%">Requirement</th><th>Mechanism in RM3</th><th style="width:28%">Evidence (Section 7)</th></tr></thead>
+  <tbody>
+    <tr><td>Robust to position and context length</td><td>Each subtask is answered from a short, budgeted context; PACO places decisive evidence where the model uses it best.</td><td>Accuracy flat across depths and window sizes (Tables 4, 5).</td></tr>
+    <tr><td>Complete answers to multi-part questions</td><td>Decomposition into subtasks; list questions split per item; “all/every” questions scan every passage.</td><td>RULER multi-query and multi-value: 10/10 vs 0/10 (Table 3).</td></tr>
+    <tr><td>Multi-hop and cross-references</td><td>Alias bridging, graph expansion, reference-chain following.</td><td>RULER variable tracing: 10/10 vs 0–2/10; ablation: −bridging loses all multi-hop cases.</td></tr>
+    <tr><td>Grounded, checkable answers</td><td>Cite-or-NOT-FOUND prompting; claim verification and repair; conflict reporting.</td><td>Unanswerable questions correctly refused (10/10 in the planted suite).</td></tr>
+    <tr><td>Affordable</td><td>Short contexts; whole-document mode only when the document is small; runs on CPU or a 6 GB laptop GPU.</td><td>1.3–1.4 s per answer vs 10.6 s for full context at 16k tokens.</td></tr>
+  </tbody>
+</table>
+
+<h2>6. Experimental setup</h2>
+<h3>6.1 Systems compared</h3>
+<ul>
+  <li><b>Full context + LLM:</b> the model reads the whole window or document with the question.</li>
+  <li><b>Traditional RAG:</b> the document is split into chunks; the top chunks by similarity are given to
+  the model (or, without a model, quoted as the answer).</li>
+  <li><b>RM3:</b> the full pipeline of Sections 3–4, with the same model or with the built-in extractive engine.</li>
+</ul>
+<h3>6.2 Datasets</h3>
+<table class="split">
+  <thead><tr><th style="width:24%">Dataset</th><th>Content and task</th><th class="num" style="width:16%">Questions used</th></tr></thead>
+  <tbody>
+    <tr><td><b>Legal case judgements</b></td><td>A collection of 2025 legal case judgements merged into one PDF of over 3,000 pages. 100 questions with answers were drafted from it automatically; 79 whose expected answer occurs in its source passage and is short enough to score were kept. For each question, a window of consecutive pages (4,000, 8,000 or 16,000 tokens) is cut from the PDF with the answer passage placed at 0, 25, 50, 75 or 100% depth.</td><td class="num">20 per depth × 5 depths per window</td></tr>
+    <tr><td>Contract (MSA)</td><td>A 53-page master services agreement with planted facts, distractors, multi-hop chains, a contradiction, unanswerable near-twins and follow-ups; plus drafted questions.</td><td class="num">180 per ablation variant</td></tr>
+    <tr><td>RULER-style [4]</td><td>Single needle, multi-key, multi-value, multi-query and variable-tracing tasks in haystacks of 2,000–64,000 words built from HotpotQA paragraphs.</td><td class="num">10–30 per task and length</td></tr>
+    <tr><td>HotpotQA [5]</td><td>Two-hop questions over Wikipedia paragraphs, distractor setting.</td><td class="num">500 (no LLM), 40 (LLM)</td></tr>
+    <tr><td>MuSiQue-Ans [6]</td><td>Composed 2–4-hop questions.</td><td class="num">500 (no LLM), 30 (LLM)</td></tr>
+    <tr><td>LegalBench [7]</td><td>Consumer-contracts question answering, Yes/No.</td><td class="num">60</td></tr>
+    <tr><td>CUAD [8]</td><td>Contract clause identification.</td><td class="num">1,244</td></tr>
+    <tr><td>Lost in the Middle [1]</td><td>Natural Questions with 20 documents, answer document at positions 1–20.</td><td class="num">200 (no LLM), 30 (LLM) per position</td></tr>
+  </tbody>
+</table>
+<h3>6.3 Models, hardware and scoring</h3>
+<p><b>Phi-3.5-mini-instruct</b> (Q4_K_M, llama.cpp, 4,096-token context) on a 4-core CPU, and
+<b>Qwen3-4B-Instruct</b> (Ollama, context 8,192–20,480 tokens, flash attention, 8-bit KV cache) on a laptop
+RTX 4050 GPU with 6 GB of memory. All decoding is deterministic (temperature 0). An answer is scored correct
+when it contains the gold answer (public sets) or at least half of the expected answer’s key words not
+already in the question, or the same Yes/No verdict (legal case judgements). Intervals are Wilson 95%.
+Full-context prompts that the model server silently truncated are detected and excluded; none occurred in
+the runs reported for the legal case judgements.</p>
+
+<h2>7. Results</h2>
+<p class="tcap">Table 1. <span>Legal case judgements, Qwen3-4B: correct answers out of 100 (20 questions × 5 depths) and median time per answer.</span></p>
+<table>
+  <thead><tr><th>System</th><th class="num">4,000 tokens</th><th class="num">8,000 tokens</th><th class="num">16,000 tokens</th><th class="num">Time at 16,000</th></tr></thead>
+  <tbody>
+    <tr><td>Full context + Qwen</td><td class="num worst">73</td><td class="num worst">66</td><td class="num worst">72</td><td class="num worst">10.6 s</td></tr>
+    <tr><td>Traditional RAG + Qwen</td><td class="num best">91</td><td class="num best">91</td><td class="num best">91</td><td class="num">1.9 s</td></tr>
+    <tr><td>RM3 + Qwen</td><td class="num">78</td><td class="num">83</td><td class="num">80</td><td class="num best">1.4 s</td></tr>
+    <tr><td>Traditional RAG (no LLM)</td><td class="num">95</td><td class="num">95</td><td class="num">95</td><td class="num">&lt; 60 ms</td></tr>
+    <tr><td>RM3 (no LLM)</td><td class="num">82</td><td class="num">78</td><td class="num">76</td><td class="num">&lt; 60 ms</td></tr>
+  </tbody>
+</table>
+
+<p class="tcap">Table 2. <span>Legal case judgements at 16,000 tokens: correct answers out of 20 by answer depth.</span></p>
+<table>
+  <thead><tr><th>System</th><th class="num">0%</th><th class="num">25%</th><th class="num">50%</th><th class="num">75%</th><th class="num">100%</th></tr></thead>
+  <tbody>
+    <tr><td>Full context + Qwen</td><td class="num worst">12</td><td class="num worst">13</td><td class="num">16</td><td class="num">15</td><td class="num">16</td></tr>
+    <tr><td>Traditional RAG + Qwen</td><td class="num">18</td><td class="num">18</td><td class="num">18</td><td class="num">18</td><td class="num">19</td></tr>
+    <tr><td>RM3 + Qwen</td><td class="num">16</td><td class="num">16</td><td class="num">16</td><td class="num">17</td><td class="num">15</td></tr>
+  </tbody>
+</table>
+
+<p class="tcap">Table 3. <span>RULER-style tasks, 10 cases per cell; cells show 2,000 / 8,000 / 32,000 / 64,000 words. Traditional and RM3 with Phi-3.5.</span></p>
+<table>
+  <thead><tr><th>Task</th><th class="num">Traditional RAG</th><th class="num">RM3</th><th class="num">Traditional RAG + Phi</th><th class="num">RM3 + Phi</th></tr></thead>
+  <tbody>
+    <tr><td>Single needle</td><td class="num">10/10/10/10</td><td class="num">10/10/10/10</td><td class="num">10/10/10/10</td><td class="num">10/10/10/10</td></tr>
+    <tr><td>Multi-key</td><td class="num">10/10/10/10</td><td class="num">10/10/10/10</td><td class="num">10/10/10/10</td><td class="num">9/9/10/10</td></tr>
+    <tr><td>Multi-value</td><td class="num worst">0/0/0/0</td><td class="num best">10/10/10/10</td><td class="num worst">2/0/0/0</td><td class="num best">10/10/10/10</td></tr>
+    <tr><td>Multi-query</td><td class="num worst">0/0/0/0</td><td class="num best">10/10/10/10</td><td class="num worst">0/0/0/0</td><td class="num best">7/10/10/10</td></tr>
+    <tr><td>Variable tracing</td><td class="num worst">0/0/0/0</td><td class="num best">10/10/10/10</td><td class="num worst">2/0/0/0</td><td class="num best">10/10/10/10</td></tr>
+  </tbody>
+</table>
+<p class="small">A 64,000-word haystack is about 85,000 tokens, roughly 20× Phi-3.5’s window, so only retrieval systems can run.
+Median time per question at 64,000 words: RM3 + Phi 7–37 s, traditional RAG + Phi 27–44 s.</p>
+
+<p class="tcap">Table 4. <span>Public question-answering benchmarks (correct / total; 95% interval in parentheses).</span></p>
+<table>
+  <thead><tr><th>Benchmark</th><th>Setting</th><th class="num">Full context</th><th class="num">Traditional RAG</th><th class="num">RM3</th></tr></thead>
+  <tbody>
+    <tr><td>LegalBench consumer contracts</td><td>Phi-3.5, 60</td><td class="num best">52 (0.76–0.93)</td><td class="num">–</td><td class="num">50 (0.72–0.91)</td></tr>
+    <tr><td>HotpotQA</td><td>Phi-3.5, 40</td><td class="num">–</td><td class="num best">24 (0.45–0.74)</td><td class="num">23 (0.42–0.72)</td></tr>
+    <tr><td>HotpotQA</td><td>no LLM, 500</td><td class="num">–</td><td class="num best">52.8%</td><td class="num">33.0%</td></tr>
+    <tr><td>MuSiQue-Ans</td><td>Phi-3.5, 30</td><td class="num">–</td><td class="num">6</td><td class="num">4</td></tr>
+    <tr><td>CUAD clause in evidence</td><td>no LLM, 1,244</td><td class="num">–</td><td class="num best">84.2%</td><td class="num">72.3%</td></tr>
+    <tr><td>Lost in the Middle (20 docs)</td><td>no LLM, 200/pos</td><td class="num">–</td><td class="num">13.5–14%, flat</td><td class="num">12–14%, flat</td></tr>
+  </tbody>
+</table>
+
+<p class="tcap">Table 5. <span>Ablation on the contract suite (180 questions per variant, built-in engine).</span></p>
+<table>
+  <thead><tr><th>Variant</th><th class="num">Correct</th><th>What failed</th></tr></thead>
+  <tbody>
+    <tr><td>Full RM3</td><td class="num best">180</td><td>–</td></tr>
+    <tr><td>Without decomposition</td><td class="num">160</td><td>Questions with two needles: 0/20</td></tr>
+    <tr><td>Without bridging</td><td class="num">160</td><td>Multi-hop questions: 0/20</td></tr>
+    <tr><td>Without memory</td><td class="num">173</td><td>Follow-up questions: 3/10</td></tr>
+    <tr><td>Fine slicing alone</td><td class="num worst">133</td><td>Evidence fragmented across slices</td></tr>
+    <tr><td>Without PACO, compression, graph, coverage loop or strict checks</td><td class="num">180 each</td><td>No measurable effect on this suite</td></tr>
+  </tbody>
+</table>
+
+<h3>7.1 Reading the results</h3>
+<ul>
+  <li><b>Answers spread over several passages or chains.</b> This is where RM3 is clearly better: 10/10 on
+  multi-value, multi-query and variable tracing at every length up to 64,000 words, where traditional RAG
+  scores 0–2/10 (Table 3). The ablation confirms that decomposition and bridging are responsible (Table 5).</li>
+  <li><b>Position and length.</b> Retrieval removes the dependence on position and window size: on legal case
+  judgements both retrieval systems are flat across depths and stable from 4,000 to 16,000 tokens, while the
+  model reading the whole window is the least accurate at every size and weakest when the answer is near the
+  start (Tables 1, 2). With Qwen3-4B we did not observe a classic middle dip at these lengths.</li>
+  <li><b>Speed.</b> RM3 + Qwen was the fastest system: 1.3–1.4 s per answer, against 1.9 s for traditional RAG
+  and 10.6 s for full context at 16,000 tokens.</li>
+  <li><b>Single-passage lookups.</b> Traditional RAG is more accurate when one passage holds the answer: about
+  10 points on legal case judgements, and on HotpotQA, MuSiQue and CUAD without an LLM. Part of the gap is the
+  lenient metric (traditional RAG returns several whole passages, RM3 one or two sentences); with an LLM writing
+  the answer, HotpotQA is level (24 vs 23).</li>
+  <li><b>Small documents.</b> When a contract fits the model’s window, giving it whole is as good or better;
+  RM3’s whole-document mode does this automatically and is level with full context on LegalBench (50 vs 52).</li>
+</ul>
+
+<h3>7.2 Where RM3 is better than traditional RAG</h3>
+<table>
+  <thead><tr><th style="width:38%">Situation</th><th style="width:16%">Better choice</th><th>Why</th></tr></thead>
+  <tbody>
+    <tr><td>Multi-part questions, comparisons, timelines</td><td><b>RM3</b></td><td>Each part gets its own retrieval and context; coverage is checked.</td></tr>
+    <tr><td>Answers through aliases, codes or cross-references</td><td><b>RM3</b></td><td>Bridging and graph expansion fetch the second hop.</td></tr>
+    <tr><td>“List every…” questions</td><td><b>RM3</b></td><td>Scans all passages instead of the top k.</td></tr>
+    <tr><td>Very long documents and collections</td><td><b>RM3</b></td><td>Accuracy did not fall from 2,000 to 64,000 words; per-file citations.</td></tr>
+    <tr><td>Answers that must be checked</td><td><b>RM3</b></td><td>Claims verified against cited text; conflicts reported; NOT FOUND when absent.</td></tr>
+    <tr><td>Single-fact lookups</td><td>Traditional RAG</td><td>Slightly more accurate and simpler.</td></tr>
+    <tr><td>Short documents that fit the window</td><td>Either</td><td>Full context is fine; RM3 switches to whole-document mode.</td></tr>
+  </tbody>
+</table>
+
+<h2>8. Limitations</h2>
+<ul>
+  <li>Questions for the legal case judgements were drafted automatically and verified automatically against their
+  source passages, not reviewed by a legal expert; 20 questions per cell gives wide intervals (about ±15 points).</li>
+  <li>Results use two small (≈4B-parameter) models; larger models may change the balance between full context and retrieval.</li>
+  <li>Several components (PACO ordering, compression, coverage loop) showed no measurable effect on our suites; their
+  value is not demonstrated here.</li>
+  <li>Decomposition and entity detection are rule-based; they can miss unusual phrasings. Lexical retrieval misses
+  paraphrases unless the optional embeddings are enabled.</li>
+  <li>RM3 compensates for positional bias; it does not remove it from the model.</li>
+</ul>
+
+<h2>9. Future work</h2>
+<ul>
+  <li><b>Expert-reviewed legal benchmark:</b> a larger, lawyer-checked question set over legal case judgements,
+  including multi-part, multi-hop and cross-case questions, where RM3’s design should matter most.</li>
+  <li><b>Hybrid router:</b> send single-fact lookups to a traditional retrieval path and multi-part or multi-hop
+  questions to the full RM3 pipeline, combining the strengths measured here.</li>
+  <li><b>Longer contexts and larger models:</b> repeat the position study at 32,000–128,000 tokens and with larger
+  open and hosted models.</li>
+  <li><b>Learned components:</b> replace rule-based decomposition and entity detection with small trained models;
+  learn PACO weights from benchmark outcomes.</li>
+  <li><b>Answer composition without an LLM:</b> let the extractive engine combine evidence from several passages,
+  closing the single-sentence gap on multi-hop benchmarks.</li>
+  <li><b>Multilingual documents and scanned archives:</b> evaluate OCR quality and retrieval on non-English judgements.</li>
+</ul>
+
+<h2>10. Conclusion</h2>
+<p>RM3-RAG++ turns long-document question answering into explicit steps: decompose, retrieve per part, resolve
+dependencies, check coverage, orchestrate context, reason, verify and synthesise. Measured against traditional RAG
+and full-context prompting, it solves the cases traditional RAG cannot, answers spread over several passages or
+reached through chains, at every document length tested, while keeping retrieval’s robustness to position and
+length and being the fastest system with a local model. Traditional RAG remains slightly more accurate for
+single-fact lookups, and both retrieval approaches outperform a small model reading the whole window. The system,
+benchmarks and all results are open source so that they can be reproduced and extended.</p>
+
+<h2>Data and code availability</h2>
+<p>Source code, benchmark harness and result logs: <a href="https://github.com/rahpalrah/lost-in-the-middle">github.com/rahpalrah/lost-in-the-middle</a>
+(MIT licence). Install with <code>pip install longdoc-qa</code>; run with <code>rm3rag ask document.pdf "question"</code>.
+Public datasets are available from their original authors [1, 4–8].</p>
+
+<h2>References</h2>
+<ol class="refs">
+  <li>N. F. Liu, K. Lin, J. Hewitt, A. Paranjape, M. Bevilacqua, F. Petroni, P. Liang. “Lost in the Middle: How Language Models Use Long Contexts.” <i>Transactions of the ACL</i>, 12, 2024.</li>
+  <li>K. Hong, A. Troynikov, J. Huber. “Context Rot: How Increasing Input Tokens Impacts LLM Performance.” Chroma technical report, 2025.</li>
+  <li>P. Lewis et al. “Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks.” <i>NeurIPS</i>, 2020.</li>
+  <li>C.-P. Hsieh et al. “RULER: What’s the Real Context Size of Your Long-Context Language Models?” <i>COLM</i>, 2024.</li>
+  <li>Z. Yang et al. “HotpotQA: A Dataset for Diverse, Explainable Multi-hop Question Answering.” <i>EMNLP</i>, 2018.</li>
+  <li>H. Trivedi, N. Balasubramanian, T. Khot, A. Sabharwal. “MuSiQue: Multihop Questions via Single-hop Question Composition.” <i>TACL</i>, 10, 2022.</li>
+  <li>N. Guha et al. “LegalBench: A Collaboratively Built Benchmark for Measuring Legal Reasoning in Large Language Models.” <i>NeurIPS Datasets and Benchmarks</i>, 2023.</li>
+  <li>D. Hendrycks, C. Burns, A. Chen, S. Ball. “CUAD: An Expert-Annotated NLP Dataset for Legal Contract Review.” <i>NeurIPS Datasets and Benchmarks</i>, 2021.</li>
+  <li>S. Robertson, H. Zaragoza. “The Probabilistic Relevance Framework: BM25 and Beyond.” <i>Foundations and Trends in IR</i>, 3(4), 2009.</li>
+</ol>
+
+</body>
+</html>
