@@ -511,3 +511,28 @@ Reading:
   ("the date of", "the name of") treated as words the text must contain. On the drafted passages
   RM3 (no LLM) went from 65 to 67 of 91; HotpotQA (no LLM, 200) 56 → 58; RULER unchanged (10/10).
   The table above is from engine 1.5.5.
+
+### Re-run with engine 1.5.6, 4,000 and 8,000 tokens
+
+Same setup (79 checked questions, 20 per depth, Qwen3-4B, Ollama context 12288); all 200 passages
+located; no prompt cut.
+
+| System | Window | 0% | 25% | 50% | 75% | 100% | Total | Median time |
+|---|---|---|---|---|---|---|---|---|
+| Qwen reads the whole window | 4,000 | 14 | 14 | 15 | 15 | 15 | 73/100 | 2.2 s |
+| Qwen reads the whole window | 8,000 | 12 | 13 | 12 | 13 | 16 | 66/100 | 4.4 s |
+| Traditional RAG + Qwen | 4,000 | 18 | 18 | 18 | 18 | 19 | 91/100 | 1.9 s |
+| Traditional RAG + Qwen | 8,000 | 18 | 19 | 18 | 18 | 18 | 91/100 | 2.0 s |
+| RM3 + Qwen | 4,000 | 17 | 17 | 15 | 14 | 15 | 78/100 | 1.4 s |
+| RM3 + Qwen | 8,000 | 17 | 16 | 16 | 17 | 17 | 83/100 | 1.3 s |
+| Traditional RAG (no LLM) | both | 19 | 19 | 19 | 19 | 19 | 95/100 | < 30 ms |
+| RM3 (no LLM) | 4,000 | 16 | 17 | 17 | 16 | 16 | 82/100 | < 30 ms |
+| RM3 (no LLM) | 8,000 | 15 | 15 | 16 | 16 | 16 | 78/100 | < 30 ms |
+
+* The model reading the whole window gets worse as the window grows (73 → 66) and is best when the
+  answer is at the very end (16/20 at 100% vs 12–13 elsewhere at 8,000 tokens): context rot and a
+  recency bias, the start of the lost-in-the-middle curve. It is also 3× slower than RM3 at 8,000.
+* Both retrieval systems hold their accuracy as the window doubles (traditional 91 → 91, RM3 78 → 83)
+  and stay flat across depths.
+* Traditional RAG is the most accurate on these single-passage questions; RM3 is the fastest and
+  wins on multi-passage and chained questions (RULER).
