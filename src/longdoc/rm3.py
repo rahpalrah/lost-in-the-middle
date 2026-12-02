@@ -108,7 +108,8 @@ _PROPER = re.compile(r"\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,3}\b")
 _LEADING = frozenset(
     (  # noqa: SIM905
         "The A An What Which Who When Where Why How Is Are Does Do Did And Or If In On At For Of "
-        "To By Under Per Please Tell Show List Explain Describe Compare Give"
+        "To By Under Per Please Tell Show List Explain Describe Compare Give Can Could Should "
+        "Would Will May Might Must Shall Was Were Has Have Had Whether"
     ).split()
 )
 _NUM = re.compile(r"\d+(?:[.,]\d+)*")
@@ -698,6 +699,11 @@ class Task:
         return any(a in lowered for a in self.aliases)
 
 
+_ANSWER_KIND = frozenset(
+    tokenize("date dates day days year years month name names amount figure number title status")
+)
+
+
 def make_task(text: str, index: DocIndex) -> Task:
     entities = entities_in(text)
     codes = [e for e in entities if _CODE.fullmatch(e)]
@@ -705,8 +711,11 @@ def make_task(text: str, index: DocIndex) -> Task:
         entities = codes
     entity_tokens = set(tokenize(" ".join(entities)))
     terms = [t for t in dict.fromkeys(tokenize(text)) if t not in _GENERIC and t not in _EVERYDAY]
-    key = [t for t in terms if t not in entity_tokens]
-    unseen = [t for t in key if not index.seen(t)]
+    # words naming the kind of answer ("the date of", "the name of") need not occur in the text
+    key = [t for t in terms if t not in entity_tokens and t not in _ANSWER_KIND] or [
+        t for t in terms if t not in entity_tokens
+    ]
+    unseen = [t for t in key if not index.seen(t) and t not in _ANSWER_KIND]
     ranked = sorted((t for t in key if index.seen(t)), key=lambda t: -index.idf(t))
     mandatory = [e.lower() for e in entities] + ranked[: (1 if entities else 2)]
     return Task(
@@ -1911,7 +1920,7 @@ class SessionMemory:
 
 
 # Bump when a change alters answers: saved answers from an older engine are not reused.
-ENGINE_VERSION = "1.5.5"
+ENGINE_VERSION = "1.5.6"
 
 
 class KnowledgeBase:
@@ -4447,7 +4456,8 @@ def _load_index(store: Store, source: str) -> DocIndex:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Command-line entry point (``rm3rag``)."""
-    ap = argparse.ArgumentParser(allow_abbrev=False,
+    ap = argparse.ArgumentParser(
+        allow_abbrev=False,
         prog="rm3rag",
         description=__doc__.split("\n\n")[0],
         formatter_class=argparse.RawDescriptionHelpFormatter,

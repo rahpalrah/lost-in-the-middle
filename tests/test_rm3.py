@@ -1410,3 +1410,24 @@ def test_the_yes_no_verdict_survives_strict_repair() -> None:
     )
     r = Engine(idx, llm=llm).ask("Does Facebook charge users? Answer Yes or No first.")
     assert r["answer"].startswith("No, Facebook does not charge users.")
+
+
+def test_question_words_are_not_read_as_names_and_answer_kinds_are_not_missing() -> None:
+    from longdoc.rm3 import entities_in
+
+    assert entities_in("Can Section 100 of the Act be defeated?") == []
+    doc = Document.from_pages(
+        [
+            "Bhudev Mallick Alias Bhudeb Mallick vs Ranajit Ghoshal on 17 January, 2025. "
+            "The appeal concerned a tenancy. "
+            "This clear result of the law, as contained in Section 100 of the Act, cannot be "
+            "defeated by invoking Section 48 of the Act."
+        ]
+    )
+    eng = Engine(DocIndex.build("d", "d", doc), options=Options(passes="off"))
+    a = eng.ask(
+        "What is the date of the case Bhudev Mallick Alias Bhudeb Mallick vs Ranajit Ghoshal?"
+    )
+    assert "17 January" in a["answer"]
+    b = eng.ask("Can Section 100 of the Act be defeated by invoking Section 48 of the Act?")
+    assert "cannot be defeated" in b["answer"]

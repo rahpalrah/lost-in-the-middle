@@ -478,3 +478,36 @@ No system shows a middle dip on these windows. A single planted sentence is easy
 test cannot separate traditional RAG from RM3; the separation shows on scattered and chained answers (RULER above).
 Full context is capped by Phi's 4,096-token window; longer windows need a larger model (e.g. Qwen on a GPU) or
 real questions via `--qa` (see docs/LOST_IN_THE_MIDDLE.md).
+
+## Lost in the middle with real questions (Supreme Court judgments, Qwen3-4B)
+
+`lim-pdf --qa` on the 2025 Supreme Court judgments PDF, run on an RTX 4050 laptop with
+`qwen3:4b-instruct` (Ollama, context 8192). 79 questions drafted with `draft-qa` and verified
+automatically against their source passages (answer words present in the passage, answer under
+250 characters); 20 per depth, the same 20 at every depth; 4,000-token windows of the PDF with the
+answer's passage placed at each depth. All 100 passages were located in the PDF text; no prompt was cut.
+
+| System | 0% | 25% | 50% | 75% | 100% | Total |
+|---|---|---|---|---|---|---|
+| Traditional RAG (no LLM) | 19 | 19 | 19 | 19 | 19 | 95/100 |
+| RM3 (no LLM) | 16 | 16 | 16 | 15 | 15 | 78/100 |
+| Qwen reads the whole window | 14 | 14 | 15 | 14 | 16 | 73/100 |
+| Traditional RAG + Qwen | 17 | 18 | 18 | 18 | 18 | 89/100 |
+| RM3 + Qwen | 17 | 17 | 15 | 14 | 14 | 77/100 |
+
+Median latency per answer: whole window 2.1–2.8 s, traditional RAG + Qwen 1.8–1.9 s, RM3 + Qwen 1.3–1.5 s.
+
+Reading:
+
+* No lost-in-the-middle dip at 4,000 tokens: Qwen reading the whole window is flat (14–16/20).
+* Both retrieval systems beat the model reading the whole window, so retrieval helps even when
+  the window fits.
+* On these single-passage questions traditional RAG beats RM3. RM3's advantage is answers spread
+  over several passages or chained (RULER: traditional 0–2/10, RM3 10/10); here every answer sits
+  in one passage. Without an LLM part of the gap is scoring: traditional RAG returns several
+  passages, RM3 one sentence.
+* The run exposed two RM3 question-reading faults, fixed in engine 1.5.6: a capitalised question
+  word joined to a name ("Can Section 100 …" read as the name "Can Section"), and answer-kind words
+  ("the date of", "the name of") treated as words the text must contain. On the drafted passages
+  RM3 (no LLM) went from 65 to 67 of 91; HotpotQA (no LLM, 200) 56 → 58; RULER unchanged (10/10).
+  The table above is from engine 1.5.5.
