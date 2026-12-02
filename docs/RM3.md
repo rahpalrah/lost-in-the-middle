@@ -457,3 +457,24 @@ This builds the image again and creates a second app (`longdoc-rm3`) with the we
 token is saved in `~/longdoc-rm3-token.txt` in Cloud Shell. A local LLM does not fit that
 container size, so the deployed app uses the extractive engine; point it at a GPU or an Ollama
 host for model answers.
+
+## Lost in the middle on a PDF (five systems)
+
+`benchmarks/public_eval.py lim-pdf` on `msa.pdf` (53 pages), planted facts, Phi-3.5-mini Q4_K_M at n_ctx 4096,
+10 cases per cell, depths 0/25/50/75/100%. No case was truncated.
+
+| Window | System | Every depth | Median latency |
+|---|---|---|---|
+| 2,000 tok | Full context + Phi | 10/10 | 26–28 s |
+| 2,000 tok | Traditional RAG + Phi | 10/10 | 17–19 s |
+| 2,000 tok | RM3 + Phi | 10/10 | 30–46 s (whole-document mode) |
+| 2,000 tok | Traditional RAG / RM3 extractive | 10/10 | < 10 ms |
+| 3,500 tok | Full context + Phi | 10/10 | 49–52 s |
+| 3,500 tok | Traditional RAG + Phi | 10/10 | 17–19 s |
+| 3,500 tok | RM3 + Phi | 10/10 | 10–19 s |
+| 3,500 tok | Traditional RAG / RM3 extractive | 10/10 | < 10 ms |
+
+No system shows a middle dip on these windows. A single planted sentence is easy for both retrievers, so this
+test cannot separate traditional RAG from RM3; the separation shows on scattered and chained answers (RULER above).
+Full context is capped by Phi's 4,096-token window; longer windows need a larger model (e.g. Qwen on a GPU) or
+real questions via `--qa` (see docs/LOST_IN_THE_MIDDLE.md).
