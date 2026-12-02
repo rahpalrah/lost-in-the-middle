@@ -34,7 +34,10 @@ RM3 engine 1.5.6. Measured results for every change are in `docs/RM3.md`.
 - Saved answers are replayed only when made by the same engine version.
 - Benchmarks run local models at a 4,096-token context by default (Phi-3.5 changes its answers
   above that).
-- CI also checks that `rm3rag` answers a question with no key and no packages.
+- CI also checks that `rm3rag` answers a question with no key and no packages, and that the
+  Docker image builds and both servers respond.
+- Release workflow: a version tag publishes to PyPI (Trusted Publishing) and pushes the Docker
+  image to `ghcr.io/rahpalrah/lost-in-the-middle` for amd64 and arm64.
 
 ### Fixed
 

@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -90,3 +91,17 @@ jobs:
         with:
           name: dist
           path: dist/
+
+  docker:
+    # The image builds and both servers answer.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t longdoc:ci .
+      - name: longdoc API and RM3 page respond
+        run: |
+          docker run -d --name ld -p 8000:8000 longdoc:ci
+          docker run -d --name rm -p 8080:8080 --entrypoint rm3rag longdoc:ci --store /data/rm3 serve --host 0.0.0.0 --port 8080
+          for i in $(seq 1 20); do curl -fs localhost:8000/health && break; sleep 1; done
+          curl -fs localhost:8000/health
+          curl -fs -o /dev/null localhost:8080/

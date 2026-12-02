@@ -5,6 +5,13 @@
 #   docker run -p 8000:8000 \
 #     -e ANTHROPIC_API_KEY=... -e LONGDOC_API_KEY=choose-a-token \
 #     -v longdoc-data:/data longdoc
+#
+# RM3 web page and API instead (no key needed for the built-in engine):
+#
+#   docker run -p 8080:8080 -e RM3_TOKEN=choose-a-token -v longdoc-data:/data \
+#     --entrypoint rm3rag longdoc --store /data/rm3 serve --host 0.0.0.0 --port 8080
+#
+# Published images: ghcr.io/rahpalrah/lost-in-the-middle:<version> and :latest
 
 FROM python:3.12-slim AS build
 WORKDIR /src

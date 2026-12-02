@@ -39,7 +39,7 @@ built-in answer engine use only the Python standard library (3.10+), so this wor
 machine and answers questions with no API key and no model:
 
 ```bash
-pip install git+https://github.com/rahpalrah/lost-in-the-middle   # not yet on PyPI
+pip install longdoc-qa                                             # or: pip install git+https://github.com/rahpalrah/lost-in-the-middle
 longdoc ask contract.pdf "What is the notice period?"             # built-in engine, $0, offline
 longdoc serve --port 8000                                          # built-in HTTP server
 ```
@@ -72,8 +72,7 @@ built-in engine (no model, no key), a local model (llama.cpp), Ollama, or an API
 ### Quick start
 
 ```bash
-git clone https://github.com/rahpalrah/lost-in-the-middle && cd lost-in-the-middle
-pip install -e .                                   # or run python rm3rag.py with no install
+pip install longdoc-qa                             # or clone the repo and run python rm3rag.py
 
 rm3rag ask contract.pdf "What is the notice period and the liability cap?" -v   # no model, offline
 ```
@@ -83,6 +82,13 @@ With a local model through [Ollama](https://ollama.com) (global options go befor
 ```bash
 ollama pull qwen3:4b-instruct
 rm3rag --llm ollama --model qwen3:4b-instruct ask judgments.pdf "Which cases were dismissed for delay?" -v
+```
+
+With Docker (no Python needed):
+
+```bash
+docker run -p 8080:8080 -e RM3_TOKEN=choose-a-token -v rm3-data:/data \
+  --entrypoint rm3rag ghcr.io/rahpalrah/lost-in-the-middle --store /data/rm3 serve --host 0.0.0.0 --port 8080
 ```
 
 A web page and HTTP API, and a benchmark on your own document:
