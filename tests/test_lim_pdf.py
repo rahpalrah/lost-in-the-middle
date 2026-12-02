@@ -46,7 +46,8 @@ def test_checked_passage_stays_inside_the_window_at_every_depth() -> None:
     )
     pages[15] = (16, "Start of page sixteen. " * 40 + passage + " More text follows here. " * 40)
     for depth in (0.0, 0.25, 0.5, 0.75, 1.0):
-        text = pe._qa_window(pages, 15, passage, 8000, depth)
+        text, ok = pe._qa_window(pages, 15, passage, 8000, depth)
+        assert ok
         assert passage in text and len(text) <= 8000, depth
         where = text.index(passage) / (len(text) - len(passage))
         assert abs(where - depth) < 0.1, (depth, where)
@@ -64,3 +65,17 @@ def test_checked_answer_scored_on_key_words_not_the_whole_sentence() -> None:
     yes = ["Yes, it has been said in Swamy Shraddananda (2) that the death penalty is irrevocable."]
     assert pe._qa_hit("Yes. The Court said so.", yes, "Is the death penalty irrevocable?")
     assert not pe._qa_hit("No.", yes, "Is the death penalty irrevocable?")
+
+
+def test_passage_found_despite_different_spacing_and_kept_whole_at_the_end() -> None:
+    pe = _module()
+    pages = [(i + 1, f"Page {i + 1} filler text. " * 150) for i in range(30)]
+    in_pdf = "9. In view of the\nforegoing,  the present contempt\npetition stands disposed of."
+    pages[15] = (16, "Opening words. " * 150 + in_pdf + " Closing words. " * 20)
+    drafted = "9. In view of the foregoing, the present contempt petition stands disposed of."
+    text, ok = pe._qa_window(pages, 15, drafted, 8000, 1.0)
+    assert ok and in_pdf in text
+    lost, ok = pe._qa_window(
+        pages, 15, "Nothing like this sentence appears anywhere at all.", 8000, 1.0
+    )
+    assert not ok and in_pdf in lost  # not found: the whole answer page still fits

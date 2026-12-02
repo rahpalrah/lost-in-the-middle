@@ -657,30 +657,79 @@ def _qa_hit(answer: str, golds: list[str], question: str) -> bool:
     return False
 
 
+def _find_words(text: str, words: list[str], start: int = 0) -> re.Match[str] | None:
+    """Find ``words`` in ``text`` in order, whatever spacing, punctuation or line breaks sit between."""
+    if not words:
+        return None
+    return re.compile(r"\W+".join(re.escape(w) for w in words), re.I).search(text, start)
+
+
+def _locate(text: str, passage: str, near: int) -> tuple[int, int] | None:
+    """Character span of ``passage`` in ``text`` (tolerant of spacing): the copy nearest ``near``
+    (the answer page's start), so repeated boilerplate does not pull the window elsewhere."""
+    words = re.findall(r"\w+", passage)
+    if len(words) < 4:
+        return None
+
+    def nearest(chunk: list[str], lo: int, hi: int) -> re.Match[str] | None:
+        pat = re.compile(r"\W+".join(re.escape(w) for w in chunk), re.I)
+        hits = list(pat.finditer(text, lo, hi))
+        return min(hits, key=lambda m: abs(m.start() - near)) if hits else None
+
+    lo, hi = max(0, near - 8000), min(len(text), near + 20000)
+    for size in (25, 12, 8, 6, 4):
+        size = min(size, len(words))
+        first = nearest(words[:size], lo, hi)
+        if not first:
+            continue
+        cap = min(len(text), first.start() + 3 * len(passage) + 2000)
+        for tail_size in (25, 12, 8, 6, 4):
+            tail_size = min(tail_size, len(words))
+            pat = re.compile(r"\W+".join(re.escape(w) for w in words[-tail_size:]), re.I)
+            last = pat.search(text, first.start(), cap)
+            if last:
+                return first.start(), last.end()
+        return first.start(), first.end()
+    return None
+
+
+def _sentence_end(text: str, end: int, sentences: int = 2) -> int:
+    """Move ``end`` past the end of the sentence it is in and ``sentences - 1`` more."""
+    for _ in range(sentences):
+        m = re.compile(r"[.!?](?=\s|$)").search(text, end)
+        if not m:
+            return len(text)
+        end = m.end()
+    return end
+
+
 def _qa_window(
     pages: list[tuple[int | None, str]], k: int, passage: str, chars: int, depth: float
-) -> str:
-    """``chars`` characters of the PDF around page ``k`` with the checked passage at ``depth``."""
+) -> tuple[str, bool]:
+    """``chars`` characters of the PDF around page ``k`` with the checked passage at ``depth``.
+
+    Returns the window and whether the passage was found in the page text; when it is not,
+    the whole answer page is kept inside the window instead, so the answer is never cut out.
+    """
     lo, hi = max(0, k - 60), min(len(pages), k + 60)
     parts = [t for _, t in pages[lo:hi]]
     text = "\n\n".join(parts)
     page_off = sum(len(t) + 2 for t in parts[: k - lo])
-    pos = -1
-    for line in passage.splitlines():
-        key = line.strip()[:60]
-        if len(key) >= 20:
-            pos = text.find(key, max(0, page_off - 4000))
-            if pos >= 0:
-                break
-    if pos < 0:
-        pos = page_off
-    span = min(len(passage) or 400, chars // 2)
+    found = _locate(text, passage, page_off)
+    if found:
+        pos, end = found
+    else:
+        pos, end = page_off, page_off + len(parts[k - lo])
+    # drafted passages can stop mid-sentence: keep that sentence and the next one too
+    end = min(_sentence_end(text, max(pos, end - 1)), end + 1500)
+    span = min(end - pos, chars)
     start = int(pos - depth * (chars - span))
     start = max(0, min(start, len(text) - chars))
-    if start > 0:  # begin at a word, never after the passage
+    if start > 0:  # begin at a word, unless that would push the passage's end out
         prev = text.rfind(" ", max(0, start - 40), start + 1)
-        start = prev + 1 if prev >= 0 else start
-    return text[start : start + chars]
+        if prev >= 0 and prev + 1 + chars >= end:
+            start = prev + 1
+    return text[start : start + chars], found is not None
 
 
 def _plant(window: list[tuple[int | None, str]], depth: float, fact: str) -> list[str]:
@@ -761,6 +810,7 @@ def run_lim_pdf(
         if not checked:
             raise SystemExit(f"{qa}: no drafts marked keep/fixed with a page")
     page_at = {num: k for k, (num, _) in enumerate(pages)}
+    located: list[bool] = []
 
     def case(w_tokens: int, depth: float, i: int) -> tuple[list[str], str, list[str]]:
         chars = int(w_tokens * _CHARS_PER_TOKEN)
@@ -769,7 +819,9 @@ def run_lim_pdf(
             k = page_at.get(item["page"])
             if k is None:
                 raise SystemExit(f"page {item['page']} of a draft is not in {pdf}")
-            texts = [_qa_window(pages, k, str(item.get("passage", "")), chars, depth)]
+            window, ok = _qa_window(pages, k, str(item.get("passage", "")), chars, depth)
+            located.append(ok)
+            texts = [window]
             return texts, item["question"], [str(x) for x in item["expect"]]
         code = f"{rng.choice('ABCDEFGHJKLMNPQRSTUVWXYZ')}{rng.choice('ABCDEFGHJKLMNPQRSTUVWXYZ')}-{rng.randint(1000, 9999)}"
         amount = f"{rng.randint(11, 98)},{rng.randint(100, 999)}"
@@ -838,6 +890,11 @@ def run_lim_pdf(
                 matrix.setdefault(f"{name} @ {w} tok", {})[f"{d:.0%}"] = (
                     f"{row['correct']}/{row['n']}" + (f" ({truncated} cut)" if truncated else "")
                 )
+    if located:
+        print(
+            f"\n  checked passages found in the PDF text: {sum(located)}/{len(located)} "
+            "(the rest keep their whole page inside the window)"
+        )
     print("\nAccuracy by answer depth (truncated cases excluded):")
     heads = [f"{d:.0%}" for d in depths]
     print(f"  {'system @ window':<52}" + "".join(f"{h:>14}" for h in heads))
@@ -858,6 +915,7 @@ def run_lim_pdf(
         "depths": depths,
         "results": rows,
         "matrix": matrix,
+        "passages_found": [sum(located), len(located)],
     }
 
 
