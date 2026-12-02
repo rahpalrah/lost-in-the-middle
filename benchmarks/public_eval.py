@@ -575,6 +575,114 @@ def _window(
     return out
 
 
+_QA_STOP = {
+    "a",
+    "an",
+    "the",
+    "of",
+    "in",
+    "to",
+    "and",
+    "or",
+    "is",
+    "was",
+    "were",
+    "are",
+    "be",
+    "been",
+    "by",
+    "on",
+    "for",
+    "that",
+    "it",
+    "its",
+    "as",
+    "at",
+    "with",
+    "has",
+    "have",
+    "had",
+    "this",
+    "which",
+    "who",
+    "whom",
+    "what",
+    "when",
+    "where",
+    "why",
+    "how",
+    "from",
+    "not",
+    "no",
+    "yes",
+    "any",
+    "did",
+    "does",
+    "do",
+    "shall",
+    "should",
+    "would",
+    "under",
+    "their",
+    "there",
+    "they",
+    "he",
+    "she",
+    "his",
+    "her",
+    "i",
+    "ii",
+    "iii",
+}
+
+
+def _qa_tokens(s: str) -> set[str]:
+    words = re.findall(r"[a-z0-9]+", s.lower())
+    return {re.sub(r"^(\d+)(st|nd|rd|th)$", r"\1", w) for w in words} - _QA_STOP
+
+
+def _qa_hit(answer: str, golds: list[str], question: str) -> bool:
+    """A checked question is answered when the answer carries most of the expected answer's
+    key words (those not already in the question), or the same Yes/No verdict."""
+    a, q = _qa_tokens(answer), _qa_tokens(question)
+    for g in golds:
+        verdict = re.match(r"\s*(yes|no)\b", g, re.I)
+        if verdict and re.match(rf"\s*\W*{verdict.group(1)}\b", answer, re.I):
+            return True
+        key = _qa_tokens(g) - q
+        if key and len(key & a) / len(key) >= 0.5:
+            return True
+        if not key and hit(answer, [g]):
+            return True
+    return False
+
+
+def _qa_window(
+    pages: list[tuple[int | None, str]], k: int, passage: str, chars: int, depth: float
+) -> str:
+    """``chars`` characters of the PDF around page ``k`` with the checked passage at ``depth``."""
+    lo, hi = max(0, k - 60), min(len(pages), k + 60)
+    parts = [t for _, t in pages[lo:hi]]
+    text = "\n\n".join(parts)
+    page_off = sum(len(t) + 2 for t in parts[: k - lo])
+    pos = -1
+    for line in passage.splitlines():
+        key = line.strip()[:60]
+        if len(key) >= 20:
+            pos = text.find(key, max(0, page_off - 4000))
+            if pos >= 0:
+                break
+    if pos < 0:
+        pos = page_off
+    span = min(len(passage) or 400, chars // 2)
+    start = int(pos - depth * (chars - span))
+    start = max(0, min(start, len(text) - chars))
+    if start > 0:  # begin at a word, never after the passage
+        prev = text.rfind(" ", max(0, start - 40), start + 1)
+        start = prev + 1 if prev >= 0 else start
+    return text[start : start + chars]
+
+
 def _plant(window: list[tuple[int | None, str]], depth: float, fact: str) -> list[str]:
     """Insert ``fact`` as its own paragraph at ``depth`` (0..1) of the window, at a boundary."""
     texts = [t for _, t in window]
@@ -661,14 +769,8 @@ def run_lim_pdf(
             k = page_at.get(item["page"])
             if k is None:
                 raise SystemExit(f"page {item['page']} of a draft is not in {pdf}")
-            # pages before the answer page fill depth * window, the rest come after it
-            before, size, j = [], 0, k - 1
-            while j >= 0 and size < depth * chars:
-                before.insert(0, pages[j])
-                size += len(pages[j][1])
-                j -= 1
-            win = before + _window(pages, k, max(1, chars - size))
-            return [t for _, t in win], item["question"], [str(x) for x in item["expect"]]
+            texts = [_qa_window(pages, k, str(item.get("passage", "")), chars, depth)]
+            return texts, item["question"], [str(x) for x in item["expect"]]
         code = f"{rng.choice('ABCDEFGHJKLMNPQRSTUVWXYZ')}{rng.choice('ABCDEFGHJKLMNPQRSTUVWXYZ')}-{rng.randint(1000, 9999)}"
         amount = f"{rng.randint(11, 98)},{rng.randint(100, 999)}"
         fact = f"The registry fee recorded for matter {code} was Rs. {amount}."
@@ -728,7 +830,7 @@ def run_lim_pdf(
                     if seen and seen < 0.6 * sent:
                         truncated += 1
                         continue
-                    oks.append(hit(ans, gold))
+                    oks.append(_qa_hit(ans, gold, q) if checked else hit(ans, gold))
                 row = summary(f"{name} | {w} tok | depth {d:.0%}", oks, lat)
                 row.update(system_name=name, window=w, depth=d, truncated=truncated)
                 rows.append(row)

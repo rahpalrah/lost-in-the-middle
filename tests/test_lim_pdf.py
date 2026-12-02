@@ -36,3 +36,31 @@ def test_fact_is_planted_at_the_requested_depth() -> None:
         where = text.index(fact) / len(text)
         assert abs(where - depth) < 0.05, (depth, where)
         assert "judgment.\n\nThe registry" in text or depth in (0.0, 1.0)  # sentence boundary
+
+
+def test_checked_passage_stays_inside_the_window_at_every_depth() -> None:
+    pe = _module()
+    pages = [(i + 1, f"Page {i + 1} filler text. " * 150) for i in range(30)]
+    passage = (
+        "The proceedings before the ACMM have, as its genesis, an incident of 25th October, 2013."
+    )
+    pages[15] = (16, "Start of page sixteen. " * 40 + passage + " More text follows here. " * 40)
+    for depth in (0.0, 0.25, 0.5, 0.75, 1.0):
+        text = pe._qa_window(pages, 15, passage, 8000, depth)
+        assert passage in text and len(text) <= 8000, depth
+        where = text.index(passage) / (len(text) - len(passage))
+        assert abs(where - depth) < 0.1, (depth, where)
+
+
+def test_checked_answer_scored_on_key_words_not_the_whole_sentence() -> None:
+    pe = _module()
+    gold = [
+        "The proceedings before the ACMM have, as its genesis, an incident of 25th October, 2013."
+    ]
+    q = "When did the proceedings before the ACMM originate?"
+    assert pe._qa_hit("An incident on 25 October 2013 (genesis).", gold, q)
+    assert pe._qa_hit("25 October 2013, an incident", gold, q)
+    assert not pe._qa_hit("In 2015.", gold, q)
+    yes = ["Yes, it has been said in Swamy Shraddananda (2) that the death penalty is irrevocable."]
+    assert pe._qa_hit("Yes. The Court said so.", yes, "Is the death penalty irrevocable?")
+    assert not pe._qa_hit("No.", yes, "Is the death penalty irrevocable?")
