@@ -1067,6 +1067,9 @@ class Options:
     synthesize: bool = False  # one LLM pass that merges subtask findings into one answer
     knowledge: bool = True  # reuse validated answers from earlier sessions (governed memory)
     strict: bool = True  # re-cite under-cited claims, remove claims the evidence does not support
+    # when the LLM answers NOT FOUND, ask once more with the full text of its evidence, the
+    # neighbouring slices (headers and bodies are often split) and a few more candidates
+    retry_not_found: bool = True
     judge: bool = (
         False  # the LLM checks each claim against its cited evidence (also on with synthesize)
     )
@@ -1498,7 +1501,7 @@ class LLMReasoner:
         "You answer questions about a document using ONLY the numbered evidence. Cite every fact "
         "like [E2]. Answer in one or two short sentences. If the evidence does not answer the "
         "question, reply exactly: NOT FOUND. If pieces of evidence disagree, give every value "
-        "with its citation."
+        "with its citation. If the question can be answered yes or no, start with Yes or No."
     )
 
     def __init__(
@@ -1954,7 +1957,7 @@ class SessionMemory:
 
 
 # Bump when a change alters answers: saved answers from an older engine are not reused.
-ENGINE_VERSION = "1.5.7"
+ENGINE_VERSION = "1.5.8"
 
 
 class KnowledgeBase:
@@ -2318,6 +2321,36 @@ class Engine:
         result["timings_ms"] = {k: round(v, 1) for k, v in timings.items()}
         return result
 
+    def _wider(
+        self, items: list[Evidence], cands: list[Cand], counter: EidCounter
+    ) -> list[Evidence]:
+        """Evidence for a second attempt after NOT FOUND.
+
+        Every item uncompressed, plus the slices next to the strongest items and the next unused
+        candidates (at most 6 added).
+        """
+        idx = self.index
+        wider = [
+            replace(e, text=idx.slices[e.idx].text, kept_ratio=1.0) if e.kept_ratio < 1.0 else e
+            for e in items
+        ]
+        have = {e.idx for e in wider}
+        add: list[int] = []
+        for e in sorted(items, key=lambda x: -x.R)[:3]:
+            for k in (e.idx - 1, e.idx + 1):
+                if 0 <= k < len(idx.slices) and k not in have and k not in add:
+                    add.append(k)
+        for c in cands:
+            if len(add) >= 6:
+                break
+            if c.idx not in have and c.idx not in add:
+                add.append(c.idx)
+        extra = [
+            Evidence(counter.next(), k, idx.slices[k].text, 0.0, "second-pass", len(wider) + n)
+            for n, k in enumerate(add[:6])
+        ]
+        return sorted(wider + extra, key=lambda e: e.idx)
+
     def _subtask(
         self,
         text: str,
@@ -2381,10 +2414,28 @@ class Engine:
         finding = reasoner.reason(task, items, idx, mem)
         if finding.not_found and self.llm is not None and reasoner is self.extractive:
             finding = self.llm.reason(task, items, idx, mem)  # route up to the LLM
+        retried = False
+        if (
+            finding.not_found
+            and self.llm is not None
+            and self.opts.retry_not_found
+            and not meta.get("full_context")
+        ):
+            wider = self._wider(items, cands, counter)
+            if len(wider) > len(items) or any(e.kept_ratio < 1.0 for e in items):
+                again = self.llm.reason(task, wider, idx, mem)
+                retried = True
+                if not again.not_found:
+                    finding, items = again, wider
         timings["reason"] += (time.perf_counter() - t) * 1000
         table, cov = coverage_table(task, cands, items, finding, idx)
         depth = 0
         actions: list[str] = []
+        if retried:
+            actions.append(
+                "second pass with wider evidence"
+                + (" found the answer" if not finding.not_found else ": still not found")
+            )
         t = time.perf_counter()
         # M5: recursive feedback until every mandatory item is evaluated (bounded).
         while (

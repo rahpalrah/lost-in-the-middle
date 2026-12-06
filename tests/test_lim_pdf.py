@@ -158,3 +158,91 @@ def test_reasoning_effort_reaches_the_openai_client() -> None:
     assert llm is not None and llm.client.reasoning_effort == "minimal"
     with pytest.raises(SystemExit):
         make_llm("ollama", model="q", reasoning_effort="minimal")
+
+
+class _JudgeLLM:
+    """Says CORRECT when the candidate shares a marked word with the reference."""
+
+    name, model, suffix = "judge", "judge", ""
+
+    def __init__(self) -> None:
+        from types import SimpleNamespace
+
+        self.calls = 0
+        self.client = SimpleNamespace(
+            beta=SimpleNamespace(messages=SimpleNamespace(create=self._c))
+        )
+
+    def _c(self, **kw: object) -> object:
+        from types import SimpleNamespace
+
+        self.calls += 1
+        msg = kw["messages"][0]["content"]  # type: ignore[index]
+        ref = msg.split("REFERENCE: ")[1].split("\n")[0].lower()
+        cand = msg.split("CANDIDATE: ")[1].split("\n")[0].lower()
+        ok = any(w in cand for w in ("binds", "yes")) and any(w in ref for w in ("binds", "yes"))
+        return SimpleNamespace(content=[SimpleNamespace(text="CORRECT" if ok else "INCORRECT")])
+
+
+def test_regrade_scores_paraphrases_by_meaning(tmp_path: Path) -> None:
+    import json
+
+    pe = _module()
+    q = "Does the law of limitation apply to the Government?"
+    ref = ["The law of limitation binds everybody including the Government."]
+
+    def pq(answer: str, ok: bool) -> dict[str, object]:
+        return {"case": 0, "question": q, "expect": ref, "ok": ok, "answer": answer, "scored": True}
+
+    results = {
+        "results": [
+            {
+                "system_name": "RM3",
+                "window": 16000,
+                "depth": 0.0,
+                "correct": 0,
+                "n": 1,
+                "per_question": [
+                    pq("Yes - the law of limitation binds the Government [E2].", False)
+                ],
+            },
+            {
+                "system_name": "trad",
+                "window": 16000,
+                "depth": 0.0,
+                "correct": 1,
+                "n": 1,
+                "per_question": [pq("Yes. The law of limitation binds everybody.", True)],
+            },
+            {
+                "system_name": "full",
+                "window": 16000,
+                "depth": 0.0,
+                "correct": 0,
+                "n": 1,
+                "per_question": [
+                    pq("NOT FOUND: the document does not contain this information.", False)
+                ],
+            },
+        ]
+    }
+    f = tmp_path / "r.json"
+    f.write_text(json.dumps(results), "utf-8")
+    judge = _JudgeLLM()
+    out = pe.run_regrade(f, judge)
+    t = out["judge"]["totals"]
+    assert t["RM3 @ 16000"]["keyword"] == [0, 1] and t["RM3 @ 16000"]["judge"] == [1, 1]
+    assert t["full @ 16000"]["judge"] == [0, 1]  # NOT FOUND is wrong without asking the judge
+    assert judge.calls == 2  # one call per distinct answer; NOT FOUND needs none
+
+
+def test_regrade_needs_per_question_answers(tmp_path: Path) -> None:
+    import json
+
+    import pytest
+
+    pe = _module()
+    f = tmp_path / "old.json"
+    f.write_text(json.dumps({"results": [{"system_name": "x", "correct": 1, "n": 1}]}), "utf-8")
+    with pytest.raises(SystemExit):
+        pe.run_regrade(f, _JudgeLLM())

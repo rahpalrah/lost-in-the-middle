@@ -1038,13 +1038,161 @@ def run_lim_pdf(
     }
 
 
+JUDGE_SYSTEM = (
+    "You grade answers to questions about legal documents. Compare the CANDIDATE answer with the "
+    "REFERENCE answer. Reply CORRECT if the candidate states the same essential facts or verdict as "
+    "the reference: paraphrase, extra true detail, citation marks such as [E1] or [p0001], and a "
+    "missing Yes/No are fine when the meaning is clearly the same. Reply INCORRECT if the candidate "
+    "contradicts the reference, gives a different fact, leaves out the key fact, or says the "
+    "information is not found. Reply with one word: CORRECT or INCORRECT."
+)
+
+
+def judge_answer(llm: LLMReasoner, question: str, reference: str, answer: str) -> bool | None:
+    """True/False from the judge model, None if it gave no usable verdict."""
+    if not answer.strip() or answer.startswith(("error:", "cut:")):
+        return None
+    if "NOT FOUND" in answer.upper()[:40]:
+        return False
+    msg = llm.client.beta.messages.create(
+        model=llm.model,
+        max_tokens=200,
+        system=JUDGE_SYSTEM,
+        messages=[
+            {
+                "role": "user",
+                "content": f"QUESTION: {question}\nREFERENCE: {reference}\nCANDIDATE: {answer}"
+                f"{llm.suffix}\nVerdict:",
+            }
+        ],
+    )
+    text = "".join(getattr(b, "text", "") for b in getattr(msg, "content", []))
+    text = re.sub(r"<think>.*?(</think>|$)", "", text, flags=re.S | re.I).strip().upper()
+    if text.startswith("INCORRECT"):
+        return False
+    if text.startswith("CORRECT"):
+        return True
+    return None
+
+
+def run_regrade(results: Path, llm: LLMReasoner) -> dict[str, Any]:
+    """Re-score a saved lim-pdf --qa run with an LLM judge, next to the keyword score.
+
+    The keyword grader counts an answer right when it repeats most of the reference's key words,
+    so a correct paraphrase ("binds the Government" for "binds everybody including the
+    Government") or a missing "Yes" counts as wrong. The judge reads meaning instead. Every system
+    is judged by the same model and prompt; each distinct (question, answer) pair is judged once.
+    Cases the judge cannot decide are reported and left out of the judge score for every system.
+    """
+    data = json.loads(results.read_text("utf-8"))
+    if not any("per_question" in r for r in data.get("results", [])):
+        raise SystemExit(f"{results}: no per-question answers to regrade (run lim-pdf --qa first)")
+    cache: dict[tuple[str, str], bool | None] = {}
+    todo = {
+        (q["question"], str(q["answer"]), str(q["expect"][0]))
+        for r in data["results"]
+        for q in r.get("per_question", [])
+        if q.get("scored")
+    }
+    print(f"  judging {len(todo)} distinct answers with {llm.name}", file=sys.stderr)
+    for n, (question, answer, ref) in enumerate(sorted(todo), 1):
+        try:
+            cache[(question, answer)] = judge_answer(llm, question, ref, answer)
+        except Exception as exc:  # refusal or outage: undecided, not wrong
+            print(f"  ! judge: {' '.join(str(exc).split())[:160]}", file=sys.stderr)
+            cache[(question, answer)] = None
+        if n % 100 == 0:
+            print(f"  {n}/{len(todo)}", file=sys.stderr)
+    # a case is judged only if the judge decided it for every system in that window and depth
+    cells: dict[tuple[int, float], list[dict[str, Any]]] = {}
+    for r in data["results"]:
+        cells.setdefault((r["window"], r["depth"]), []).append(r)
+    paired: dict[tuple[str, int], dict[tuple[float, int], bool]] = {}
+    undecided = 0
+    for (w, d), rows in cells.items():
+        decided = None
+        for r in rows:
+            ks = {
+                q["case"]
+                for q in r["per_question"]
+                if q.get("scored") and cache.get((q["question"], str(q["answer"]))) is not None
+            }
+            decided = ks if decided is None else decided & ks
+        decided = decided or set()
+        for r in rows:
+            js = []
+            for q in r["per_question"]:
+                verdict = cache.get((q["question"], str(q["answer"])))
+                q["judge_ok"] = verdict
+                if q.get("scored") and q["case"] in decided:
+                    js.append(bool(verdict))
+                    paired.setdefault((r["system_name"], w), {})[(d, q["case"])] = bool(verdict)
+                elif q.get("scored"):
+                    undecided += 1
+            r["judge_correct"], r["judge_n"] = sum(js), len(js)
+    totals: dict[str, dict[str, Any]] = {}
+    for r in data["results"]:
+        t = totals.setdefault(
+            f"{r['system_name']} @ {r['window']}", {"keyword": [0, 0], "judge": [0, 0]}
+        )
+        t["keyword"][0] += r["correct"]
+        t["keyword"][1] += r["n"]
+        t["judge"][0] += r["judge_correct"]
+        t["judge"][1] += r["judge_n"]
+    print("\nAccuracy, keyword grader vs LLM judge (all depths):")
+    for key, t in totals.items():
+        kc, kn = t["keyword"]
+        jc, jn = t["judge"]
+        print(
+            f"  {key:<60} keyword {kc}/{kn} = {kc / max(1, kn):.1%}   judge {jc}/{jn} = {jc / max(1, jn):.1%}"
+        )
+    comparisons = []
+    keys = sorted(paired)
+    for i, a in enumerate(keys):
+        for b in keys[i + 1 :]:
+            if a[1] != b[1]:
+                continue
+            common = sorted(set(paired[a]) & set(paired[b]))
+            if common:
+                t = mcnemar([paired[a][k] for k in common], [paired[b][k] for k in common])
+                comparisons.append({"a": f"{a[0]} @ {a[1]}", "b": f"{b[0]} @ {b[1]}", **t})
+    print("\nMcNemar on judge scores (paired):")
+    for c in comparisons:
+        print(
+            f"  {c['a']:<52} {c['a_correct']:>4}/{c['n']:<4} vs {c['b']:<52} "
+            f"{c['b_correct']:>4}/{c['n']:<4} p={c['p']:.4f}"
+        )
+    if undecided:
+        print(
+            f"\n  {undecided} scored answers left out: the judge gave no verdict", file=sys.stderr
+        )
+    data["judge"] = {
+        "model": llm.name,
+        "totals": totals,
+        "comparisons": comparisons,
+        "undecided": undecided,
+        "distinct_answers_judged": len(todo),
+    }
+    return data
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument(
         "task",
-        choices=["lim", "lim-pdf", "hotpot", "musique", "ruler", "legalbench", "cuad", "ablation"],
+        choices=[
+            "lim",
+            "lim-pdf",
+            "regrade",
+            "hotpot",
+            "musique",
+            "ruler",
+            "legalbench",
+            "cuad",
+            "ablation",
+        ],
     )
     ap.add_argument("--data", type=Path)
     ap.add_argument("--pdf", type=Path)
@@ -1093,6 +1241,11 @@ def main() -> int:
             [float(x) for x in args.depths.split(",")],
             args.qa,
         )
+    elif args.task == "regrade":  # --data a saved lim-pdf --qa result, --llm the judge
+        if llm is None:
+            raise SystemExit("regrade needs --llm and --model for the judge")
+        res = run_regrade(args.data, llm)
+        res["regraded_from"] = str(args.data)
     elif args.task == "hotpot":
         res = run_hotpot(args.data, args.n, llm, args.seed)
     elif args.task == "musique":

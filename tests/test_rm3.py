@@ -1493,3 +1493,66 @@ def test_full_bench_list_survives_strict_repair() -> None:
         [],
     )
     assert "Rajesh Bindal" in out.text and "Maheshwari" in out.text
+
+
+class _SecondChanceLLM:
+    """NOT FOUND unless the evidence names the author; then answers with that citation."""
+
+    name = model = "fake"
+    suffix = ""
+
+    def __init__(self) -> None:
+        from types import SimpleNamespace
+
+        self.calls: list[int] = []
+        self.beta = SimpleNamespace(messages=SimpleNamespace(create=self._c))
+
+    def _c(self, **kw):  # type: ignore[no-untyped-def]
+        import re as _re
+        from types import SimpleNamespace
+
+        user = kw["messages"][0]["content"]
+        self.calls.append(user.count("[E"))
+        m = _re.search(r"\[(E\d+)\][^\[]*Author: Vikram Nath", user)
+        text = f"The author is Vikram Nath [{m.group(1)}]." if m else "NOT FOUND"
+        return SimpleNamespace(content=[SimpleNamespace(text=text)], usage=None)
+
+
+def test_not_found_gets_one_second_pass_with_wider_evidence() -> None:
+    from longdoc.rm3 import LLMReasoner
+
+    filler = " ".join(
+        f"Paragraph {i} discusses limitation and delay in appeals." for i in range(40)
+    )
+    pages = [
+        filler,
+        # the case text fills its own slice; the header lands in the next one
+        "The State Of Karnataka vs Sudhakar Reddy was heard on appeal. "
+        + " ".join(
+            f"The respondent Sudhakar Reddy argued point {i} about the Karnataka order."
+            for i in range(9)
+        ),
+        "Author: Vikram Nath Bench: Dipankar Datta, Vikram Nath",
+        filler,
+    ]
+    idx = DocIndex.build("d", "d", Document.from_pages(pages))
+    fake = _SecondChanceLLM()
+    eng = Engine(
+        idx,
+        llm=LLMReasoner(fake, "fake"),
+        options=Options(passes="off", full_context_chars=0, max_items=1),
+    )
+    out = eng.ask("Who wrote the judgment in The State Of Karnataka vs Sudhakar Reddy?")
+    assert "Vikram Nath" in out["answer"]
+    assert (
+        fake.calls[0] == 1 and fake.calls[1] > 1
+    )  # NOT FOUND on one slice; retry saw its neighbours
+    off = _SecondChanceLLM()
+    eng = Engine(
+        idx,
+        llm=LLMReasoner(off, "fake"),
+        options=Options(passes="off", full_context_chars=0, max_items=1, retry_not_found=False),
+    )
+    assert eng.ask("Who wrote the judgment in The State Of Karnataka vs Sudhakar Reddy?")[
+        "answer"
+    ].startswith("NOT FOUND")
