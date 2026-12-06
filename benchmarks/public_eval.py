@@ -40,7 +40,9 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from longdoc import Document, DocumentQA, QAConfig
+from longdoc.exceptions import ConfigurationError
 from longdoc.extractive import ExtractiveClient
+from longdoc.http import ProviderAuthError, ProviderPermissionError
 from longdoc.rm3 import (
     DocIndex,
     Engine,
@@ -1124,6 +1126,9 @@ def run_regrade(results: Path, llm: LLMReasoner) -> dict[str, Any]:
     for n, (question, answer, ref) in enumerate(sorted(todo), 1):
         try:
             cache[(question, answer)] = judge_answer(llm, question, ref, answer)
+        except (ProviderAuthError, ProviderPermissionError, ConfigurationError) as exc:
+            # a wrong key or address fails every call: stop now instead of 1,000 times
+            raise SystemExit(f"judge: {exc}") from exc
         except Exception as exc:  # refusal or outage: undecided, not wrong
             print(f"  ! judge: {' '.join(str(exc).split())[:160]}", file=sys.stderr)
             cache[(question, answer)] = None

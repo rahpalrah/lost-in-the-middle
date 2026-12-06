@@ -30,6 +30,7 @@ import os
 from collections.abc import Mapping
 from types import SimpleNamespace
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from .aio import AsyncAdapter
 from .exceptions import ConfigurationError
@@ -142,6 +143,15 @@ class _Messages:
         return _Stream(self._owner.complete(**kwargs))
 
 
+_AZURE_HOSTS = (".openai.azure.com", ".cognitiveservices.azure.com", ".services.ai.azure.com")
+
+
+def _is_azure(base_url: str) -> bool:
+    """True for Azure OpenAI / Azure AI endpoints, which expect the key in an api-key header."""
+    host = urlsplit(base_url).hostname or ""
+    return host.endswith(_AZURE_HOSTS)
+
+
 class OpenAIClient:
     """A dependency-free client for OpenAI (or OpenAI-compatible) chat models.
 
@@ -221,9 +231,14 @@ class OpenAIClient:
             reasoning_effort=self.reasoning_effort,
             custom_server=self.custom_server,
         )
-        headers: Mapping[str, str] = (
-            {"authorization": f"Bearer {self._key.reveal()}"} if self._key else {}
-        )
+        headers: Mapping[str, str] = {}
+        if self._key:
+            # Azure OpenAI takes resource keys in an "api-key" header; Bearer is for Entra tokens
+            headers = (
+                {"api-key": self._key.reveal()}
+                if _is_azure(self.base_url)
+                else {"authorization": f"Bearer {self._key.reveal()}"}
+            )
         response = self._transport(f"{self.base_url}/chat/completions", headers, body)
         return parse_response(response, body["model"])
 
