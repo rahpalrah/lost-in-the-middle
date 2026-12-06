@@ -851,8 +851,13 @@ def run_lim_pdf(
     windows: list[int],
     depths: list[float],
     qa: Path | None = None,
+    answer_tokens: int | None = None,
 ) -> dict[str, Any]:
     """Lost in the middle on any PDF: accuracy by the answer's depth inside a window of the PDF.
+
+    ``answer_tokens`` gives every model system the same answer limit (default: full context 60,
+    traditional RAG and RM3 160). Reasoning models (gpt-5 ...) count hidden reasoning against
+    it and return empty text when it runs out, so give them several hundred.
 
     For each window size (tokens) and depth (0 = start, 1 = end) it builds ``n`` windows of
     consecutive pages and places the answer at that depth, then asks:
@@ -910,6 +915,8 @@ def run_lim_pdf(
         q = f"What was the registry fee recorded for matter {code}?"
         return _plant(win, depth, fact), q, [amount, amount.replace(",", "")]
 
+    if llm is not None and answer_tokens:
+        llm.max_tokens = answer_tokens
     rows: list[dict[str, Any]] = []
     matrix: dict[str, dict[str, Any]] = {}
     # (system, window) -> {(depth, case index): correct}, over cases every system answered
@@ -943,10 +950,14 @@ def run_lim_pdf(
             }
             if llm is not None:
                 systems[f"full context + {llm.name}"] = lambda texts, q: _full_context_answer(
-                    llm, "\n\n".join(texts), q
+                    llm, "\n\n".join(texts), q, max_tokens=answer_tokens or 60
                 )
                 systems[f"traditional RAG + {llm.name}"] = lambda texts, q: (
-                    traditional("\n\n".join(texts), llm.client, llm.model).ask(q).text,
+                    traditional(
+                        "\n\n".join(texts), llm.client, llm.model, max_tokens=answer_tokens or 160
+                    )
+                    .ask(q)
+                    .text,
                     0,
                 )
                 systems[f"RM3 + {llm.name}"] = lambda texts, q: (
@@ -986,6 +997,7 @@ def run_lim_pdf(
                     window=w,
                     depth=d,
                     answer_words_median=words[len(words) // 2],
+                    empty_answers=sum(1 for k in valid if not str(res[k][1]).strip()),
                     failed=failed,
                     dropped=len(res) - len(valid),
                     per_question=[
@@ -1087,9 +1099,9 @@ def judge_answer(
     llm: LLMReasoner, question: str, reference: str, answer: str, raw: list[str] | None = None
 ) -> bool | None:
     """True/False from the judge model, None if it gave no usable verdict (after one retry)."""
-    if not answer.strip() or answer.startswith(("error:", "cut:")):
+    if answer.startswith(("error:", "cut:")):  # the system was not given a fair chance
         return None
-    if "NOT FOUND" in answer.upper()[:40]:
+    if not answer.strip() or "NOT FOUND" in answer.upper()[:40]:  # no answer is a wrong answer
         return False
     text = ""
     for _ in range(2):
@@ -1187,12 +1199,16 @@ def run_regrade(results: Path, llm: LLMReasoner) -> dict[str, Any]:
         t["keyword"][1] += r["n"]
         t["judge"][0] += r["judge_correct"]
         t["judge"][1] += r["judge_n"]
+        t["empty"] = t.get("empty", 0) + sum(
+            1 for q in r["per_question"] if q.get("scored") and not str(q["answer"]).strip()
+        )
     print("\nAccuracy, keyword grader vs LLM judge (all depths):")
     for key, t in totals.items():
         kc, kn = t["keyword"]
         jc, jn = t["judge"]
         print(
-            f"  {key:<60} keyword {kc}/{kn} = {kc / max(1, kn):.1%}   judge {jc}/{jn} = {jc / max(1, jn):.1%}"
+            f"  {key:<60} keyword {kc}/{kn} = {kc / max(1, kn):.1%}   "
+            f"judge {jc}/{jn} = {jc / max(1, jn):.1%}   empty answers {t['empty']}"
         )
     comparisons = []
     keys = sorted(paired)
@@ -1265,6 +1281,12 @@ def main() -> int:
     ap.add_argument("--windows", default="4000,16000", help="lim-pdf window sizes in tokens")
     ap.add_argument("--depths", default="0,0.25,0.5,0.75,1", help="lim-pdf answer depths, 0..1")
     ap.add_argument("--qa", type=Path, help="lim-pdf: draft-qa file with checked questions")
+    ap.add_argument(
+        "--answer-tokens",
+        type=int,
+        help="lim-pdf: one answer limit for every model system; reasoning models (gpt-5) need "
+        "several hundred, or answers come back empty",
+    )
     ap.add_argument("--lengths", default="2000,8000,32000", help="ruler haystack sizes in words")
     args = ap.parse_args()
     llm = (
@@ -1289,6 +1311,7 @@ def main() -> int:
             [int(x) for x in args.windows.split(",")],
             [float(x) for x in args.depths.split(",")],
             args.qa,
+            args.answer_tokens,
         )
     elif args.task == "regrade":  # --data a saved lim-pdf --qa result, --llm the judge
         if llm is None:

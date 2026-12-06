@@ -266,3 +266,13 @@ def test_judge_verdicts_are_read_through_formatting() -> None:
     assert pe._verdict("Verdict: INCORRECT.") is False
     assert pe._verdict("incorrect - the date differs") is False
     assert pe._verdict("") is None and pe._verdict("I cannot tell.") is None
+
+
+def test_an_empty_answer_is_judged_wrong_and_errors_stay_undecided() -> None:
+    pe = _module()
+    judge = _JudgeLLM()
+    assert pe.judge_answer(judge, "Q?", "ref", "") is False
+    assert pe.judge_answer(judge, "Q?", "ref", "   ") is False
+    assert pe.judge_answer(judge, "Q?", "ref", "error: content filter") is None
+    assert pe.judge_answer(judge, "Q?", "ref", "cut: server saw 10 of ~4000 tokens") is None
+    assert judge.calls == 0
