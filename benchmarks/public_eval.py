@@ -93,7 +93,11 @@ def show(rows: list[dict[str, Any]]) -> None:
 
 
 def traditional(
-    text: str, client: Any = None, model: str = "extractive", max_tokens: int = 160
+    text: str,
+    client: Any = None,
+    model: str = "extractive",
+    max_tokens: int = 160,
+    extractive: ExtractiveClient | None = None,
 ) -> DocumentQA:
     cfg = (
         QAConfig(fallbacks=None)
@@ -106,7 +110,9 @@ def traditional(
             max_context_chars=6_000,
         )
     )
-    return DocumentQA(Document.from_text(text), client=client or ExtractiveClient(), config=cfg)
+    return DocumentQA(
+        Document.from_text(text), client=client or extractive or ExtractiveClient(), config=cfg
+    )
 
 
 def timed(fn: Callable[[], str]) -> tuple[str, float]:
@@ -776,6 +782,17 @@ def _chars_per_token(llm: LLMReasoner, sample: str) -> float:
     return (len(long_) - len(short)) / (t2 - t1)
 
 
+def _top_passage(text: str, question: str) -> str:
+    """Traditional RAG (no model) cut to its single best-scoring passage.
+
+    Its answer quotes up to three passages (in document order) and the keyword grader credits it
+    if any one holds the answer; this compares one answer with RM3's one answer.
+    """
+    ext = ExtractiveClient()
+    answer = traditional(text, extractive=ext).ask(question).text
+    return ext.last_ranked[0] if ext.last_ranked else answer
+
+
 def _common_valid(per: dict[str, list[tuple[bool | None, str, float]]]) -> list[int]:
     """Cases every system answered (no error, refusal or cut): each system is scored on exactly
     these, so a failure in one system cannot bias its row."""
@@ -907,6 +924,13 @@ def run_lim_pdf(
                     traditional("\n\n".join(texts)).ask(q).text,
                     0,
                 ),
+                # the same answer cut to its first quoted passage: traditional RAG returns several
+                # passages, and the keyword grader credits it if any one of them holds the answer;
+                # this row compares one answer with one answer
+                "traditional RAG (extractive, top passage)": lambda texts, q: (
+                    _top_passage("\n\n".join(texts), q),
+                    0,
+                ),
                 "RM3 (extractive)": lambda texts, q: (
                     Engine(
                         DocIndex.build("w", "w", Document.from_pages(texts)),
@@ -954,10 +978,12 @@ def run_lim_pdf(
                 failed = sum(1 for r in res if r[0] is None)
                 oks = [bool(res[k][0]) for k in valid]
                 row = summary(f"{name} | {w} tok | depth {d:.0%}", oks, [res[k][2] for k in valid])
+                words = sorted(len(str(res[k][1]).split()) for k in valid) or [0]
                 row.update(
                     system_name=name,
                     window=w,
                     depth=d,
+                    answer_words_median=words[len(words) // 2],
                     failed=failed,
                     dropped=len(res) - len(valid),
                     per_question=[

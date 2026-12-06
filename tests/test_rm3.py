@@ -1556,3 +1556,46 @@ def test_not_found_gets_one_second_pass_with_wider_evidence() -> None:
     assert eng.ask("Who wrote the judgment in The State Of Karnataka vs Sudhakar Reddy?")[
         "answer"
     ].startswith("NOT FOUND")
+
+
+_FILLER = [
+    " ".join(
+        f"The respondent filed petition {i} and the appellant replied after the hearing."
+        for i in range(12)
+    )
+    for _ in range(4)
+]
+
+
+def test_answer_sentence_referring_to_the_entity_is_not_rejected() -> None:
+    doc = Document.from_pages(
+        [
+            *_FILLER,
+            "The police recorded the statement of the complainant and obtained the admit card used "
+            "by the respondent Indraj Singh and the respondent Salman Khan. The former was arrested "
+            "on 1st March 2024 and the latter was arrested on the next day, 2nd March, 2024. "
+            "Respondent Salman Khan caused recovery of a cheque of Rs.10 lakhs.",
+            *_FILLER,
+        ]
+    )
+    eng = Engine(DocIndex.build("d", "d", doc), options=Options(passes="off"))
+    assert "2nd March, 2024" in eng.ask("When was respondent Salman Khan arrested?")["answer"]
+
+
+def test_answer_split_over_two_adjacent_sentences() -> None:
+    doc = Document.from_pages(
+        [
+            *_FILLER,
+            "The Review Application was dismissed on 11.10.2019. It may be that the said orders have "
+            "not been interfered with, inasmuch as the Special Leave Petition and Review Petition "
+            "filed against him have been dismissed. But the lis has not ended in this case inasmuch "
+            "as the appellant sought to recall the order.",
+            *_FILLER,
+        ]
+    )
+    eng = Engine(DocIndex.build("d", "d", doc), options=Options(passes="off"))
+    out = eng.ask(
+        "Did the lis end in the case after the dismissal of the Special Leave Petition and "
+        "Review Petition?"
+    )["answer"]
+    assert "lis has not ended" in out

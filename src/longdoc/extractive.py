@@ -177,6 +177,9 @@ class ExtractiveClient:
         self.max_sentences = max_sentences
         self.max_unseen_share = max_unseen_share
         self.relative_cutoff = relative_cutoff
+        # the quoted sentences of the last answer, best-scoring first (the answer lists them in
+        # document order); for diagnostics and benchmarks
+        self.last_ranked: list[str] = []
         self.beta = SimpleNamespace(messages=_Messages(self))
         self.messages = self.beta.messages
 
@@ -187,6 +190,7 @@ class ExtractiveClient:
 
     def answer(self, question: str, sections: list[tuple[str, str, str, str]]) -> str:
         """Return the answer text for ``question`` given ``(id, heading, pages, text)`` sections."""
+        self.last_ranked = []
         q_terms = list(dict.fromkeys(tokenize(question)))
         sentences = self._sentences(sections)
         if not q_terms or not sentences:
@@ -228,6 +232,10 @@ class ExtractiveClient:
                 chosen.append(i)
         chosen = self._with_neighbours(chosen, sentences)
 
+        rank = {i: r for r, (_score, i) in enumerate(ranked)}
+        self.last_ranked = [
+            self._clip(sentences[i].text) for i in sorted(chosen, key=lambda i: rank[i])
+        ]
         lines = [
             f'- "{self._clip(sentences[i].text)}" [{sentences[i].section_id}]'
             for i in sorted(chosen)

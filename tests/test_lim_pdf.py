@@ -246,3 +246,14 @@ def test_regrade_needs_per_question_answers(tmp_path: Path) -> None:
     f.write_text(json.dumps({"results": [{"system_name": "x", "correct": 1, "n": 1}]}), "utf-8")
     with pytest.raises(SystemExit):
         pe.run_regrade(f, _JudgeLLM())
+
+
+def test_top_passage_is_the_best_scoring_quote_not_the_first() -> None:
+    pe = _module()
+    filler = " ".join(f"Paragraph {i} is about procedure and costs." for i in range(30))
+    text = (
+        f"The appeal concerned an arrest. {filler}\n\n"
+        f"{filler} Respondent Salman Khan was arrested on 2nd March 2024 by the police."
+    )
+    top = pe._top_passage(text, "When was respondent Salman Khan arrested?")
+    assert "2nd March 2024" in top and "Paragraph" not in top

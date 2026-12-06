@@ -52,6 +52,7 @@ import argparse
 import contextlib
 import hashlib
 import heapq
+import itertools
 import json
 import math
 import os
@@ -1346,16 +1347,23 @@ class ExtractiveReasoner:
         for it in items:
             if not task.has_entity(index.lower[it.idx]):
                 continue
-            for s in split_sentences(it.text):
+            sents = split_sentences(it.text)
+            names = [
+                any(e in x.lower() for e in other_codes_ok) if task.entities else False
+                for x in sents
+            ]
+            for n, s in enumerate(sents):
                 st = set(tokenize(s))
-                sl = s.lower()
                 terms = task.key_terms or task.terms
                 own = index.wcov(terms, st)
                 cov = index.wcov(terms, st | set(tokenize(index.slices[it.idx].heading)))
-                ent = any(e in sl for e in other_codes_ok) if task.entities else False
+                ent = names[n]
+                # "the latter was arrested on ..." right after the sentence naming the person:
+                # the entity is referred to, not named, so it earns part of the credit
+                near = not ent and any(names[j] for j in (n - 1, n + 1) if 0 <= j < len(sents))
                 foreign = any(c.lower() not in other_codes_ok for c in _CODE.findall(s))
-                score = 2 * own + 0.5 * cov + (1.5 if ent else 0)
-                score -= 1.5 if foreign and not ent else 0
+                score = 2 * own + 0.5 * cov + (1.5 if ent else 1.0 if near else 0)
+                score -= 1.5 if foreign and not (ent or near) else 0
                 score += 0.3 if task.wants_number and _NUM.search(s) else 0
                 scored.append((score, cov, it.position, s, it))
         if not scored:
@@ -1363,6 +1371,10 @@ class ExtractiveReasoner:
         scored.sort(key=lambda x: (-x[0], x[2]))
         best = scored[0]
         if best[1] < 0.5 or best[0] < 1.0:
+            adjacent = self._adjacent(task, items, index)
+            if adjacent is not None:
+                text, it = adjacent
+                return Finding(f'"{text}" [{it.eid}]', [it.eid], False, self.name)
             pair = self._pair(task, scored, items, index)
             if pair is None:
                 return Finding(NOT_FOUND, [], True, self.name)
@@ -1405,6 +1417,36 @@ class ExtractiveReasoner:
         return Finding(
             text, list(dict.fromkeys(p[4].eid for p in picks)), False, self.name, conflict
         )
+
+    @staticmethod
+    def _adjacent(
+        task: Task, items: list[Evidence], index: DocIndex
+    ) -> tuple[str, Evidence] | None:
+        """Two consecutive sentences of one passage that together answer the question.
+
+        "... the Special Leave Petition and Review Petition have been dismissed. But the lis has
+        not ended in this case ..." states the subject in one sentence and the answer in the next;
+        neither alone covers the question. The pair must name the question's entity and cover at
+        least 60% of its key terms (weighted by rarity).
+        """
+        terms = task.key_terms or task.terms
+        if len(terms) < 2 or not task.entities:
+            return None
+        keys = set(task.entity_keys()) | set(task.aliases)
+        best: tuple[float, str, Evidence] | None = None
+        for it in items:
+            if not task.has_entity(index.lower[it.idx]):
+                continue
+            sents = split_sentences(it.text)
+            for a, b in itertools.pairwise(sents):
+                both = f"{a} {b}"
+                if not any(e in both.lower() for e in keys):
+                    continue
+                single = max(index.wcov(terms, set(tokenize(x))) for x in (a, b))
+                cov = index.wcov(terms, set(tokenize(both)))
+                if cov >= 0.6 and cov > single + 0.1 and (best is None or cov > best[0]):
+                    best = (cov, both, it)
+        return (best[1], best[2]) if best else None
 
     @staticmethod
     def _pair(
@@ -1957,7 +1999,7 @@ class SessionMemory:
 
 
 # Bump when a change alters answers: saved answers from an older engine are not reused.
-ENGINE_VERSION = "1.5.8"
+ENGINE_VERSION = "1.5.9"
 
 
 class KnowledgeBase:
