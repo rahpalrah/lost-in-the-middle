@@ -110,7 +110,8 @@ class _Usage:
 
 class _Msg:
     def __init__(self, n: int) -> None:
-        self.usage, self.content = _Usage(n), []
+        self.usage = _Usage(n)
+        self.content: list[object] = []
 
 
 class _FakeLLM:
@@ -151,7 +152,9 @@ def test_reasoning_effort_reaches_the_openai_client() -> None:
 
     from longdoc.rm3 import make_llm
 
-    llm = make_llm("openai", model="gpt-5-mini", base_url="http://127.0.0.1:9/v1", reasoning_effort="minimal")
+    llm = make_llm(
+        "openai", model="gpt-5-mini", base_url="http://127.0.0.1:9/v1", reasoning_effort="minimal"
+    )
     assert llm is not None and llm.client.reasoning_effort == "minimal"
     with pytest.raises(SystemExit):
         make_llm("ollama", model="q", reasoning_effort="minimal")

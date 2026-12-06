@@ -766,7 +766,10 @@ def _chars_per_token(llm: LLMReasoner, sample: str) -> float:
         _, t1 = _full_context_answer(llm, short, "Probe.", max_tokens=1)
         _, t2 = _full_context_answer(llm, long_, "Probe.", max_tokens=1)
     except Exception as exc:  # the probe is best effort
-        print(f"  ! chars-per-token probe failed ({exc}); assuming {_CHARS_PER_TOKEN}", file=sys.stderr)
+        print(
+            f"  ! chars-per-token probe failed ({exc}); assuming {_CHARS_PER_TOKEN}",
+            file=sys.stderr,
+        )
         return _CHARS_PER_TOKEN
     if t2 <= t1 or len(long_) <= len(short):
         return _CHARS_PER_TOKEN
@@ -784,11 +787,22 @@ def mcnemar(a: list[bool], b: list[bool]) -> dict[str, Any]:
     """Exact two-sided McNemar test on paired outcomes (same questions, two systems)."""
     from math import comb
 
-    only_a = sum(1 for x, y in zip(a, b) if x and not y)
-    only_b = sum(1 for x, y in zip(a, b) if y and not x)
+    only_a = sum(1 for x, y in zip(a, b, strict=True) if x and not y)
+    only_b = sum(1 for x, y in zip(a, b, strict=True) if y and not x)
     m = only_a + only_b
-    p = 1.0 if m == 0 else min(1.0, 2 * sum(comb(m, i) for i in range(min(only_a, only_b) + 1)) / 2**m)
-    return {"n": len(a), "a_correct": sum(a), "b_correct": sum(b), "only_a": only_a, "only_b": only_b, "p": p}
+    p = (
+        1.0
+        if m == 0
+        else min(1.0, 2 * sum(comb(m, i) for i in range(min(only_a, only_b) + 1)) / 2**m)
+    )
+    return {
+        "n": len(a),
+        "a_correct": sum(a),
+        "b_correct": sum(b),
+        "only_a": only_a,
+        "only_b": only_b,
+        "p": p,
+    }
 
 
 def _full_context_answer(
@@ -971,9 +985,7 @@ def run_lim_pdf(
             f"\n  checked passages found in the PDF text: {sum(located)}/{len(located)} "
             "(the rest keep their whole page inside the window)"
         )
-    print(
-        "\nAccuracy by answer depth (a case any system failed on is dropped for all systems):"
-    )
+    print("\nAccuracy by answer depth (a case any system failed on is dropped for all systems):")
     heads = [f"{d:.0%}" for d in depths]
     print(f"  {'system @ window':<52}" + "".join(f"{h:>14}" for h in heads))
     for key, cells in matrix.items():
