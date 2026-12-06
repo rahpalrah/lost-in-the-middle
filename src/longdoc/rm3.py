@@ -138,6 +138,18 @@ _QPREFIX = re.compile(
     r"(?:is|are|was|were|does|do|did|can|must|should|will|has|have)\b)",
     re.I,
 )
+# yes/no questions ("Are the deceased and the complainant related...?") join their subjects with
+# "and"; only a new clause after "and" ("... and when is it due?") makes a second question
+_YES_NO = re.compile(
+    r"^(?:is|are|was|were|does|do|did|can|could|should|would|will|has|have|had|may|might|must|"
+    r"shall)\b",
+    re.I,
+)
+_SPLIT_AND_CLAUSE = re.compile(
+    r"\s*,?\s+(?:and|as well as|also)\s+(?=(?:what|which|who|when|where|how|why|is|are|was|were|"
+    r"does|do|did|can|has|have)\b)",
+    re.I,
+)
 _SPLIT_AND = re.compile(
     r"\s*,?\s+(?:and|as well as|also)\s+(?=(?:what|which|who|when|where|how|why|the|its|their|"
     r"is|are|does|do)\b)",
@@ -828,6 +840,9 @@ def decompose(question: str) -> list[str]:
             if (
                 len(items) >= 2
                 and all(len(x.split()) <= 6 for x in items)
+                and all(
+                    re.search(r"[A-Za-z]", x) for x in items
+                )  # "Code, 1908": a year, not an item
                 and not any(_WH.search(x) for x in items)  # "laches, and in which case": a clause
             ):
                 out += [f"{lm['head']} {x}" for x in items]
@@ -836,7 +851,8 @@ def decompose(question: str) -> list[str]:
         if m:
             out += [f"What is the {m['attr']} of {m['x']}", f"What is the {m['attr']} of {m['y']}"]
             continue
-        pieces = [p.strip(" ,") for p in _SPLIT_AND.split(part) if p.strip(" ,")]
+        splitter = _SPLIT_AND_CLAUSE if _YES_NO.match(part) else _SPLIT_AND
+        pieces = [p.strip(" ,") for p in splitter.split(part) if p.strip(" ,")]
         if len(pieces) > 1:
             prefix = _QPREFIX.match(pieces[0])
             fixed = [pieces[0]]
@@ -1793,12 +1809,30 @@ def repair_finding(
             cited += backing
         else:
             log.append({"action": "removed", "claim": sentence[:200]})
+
+    def backed_later(n: int) -> bool:
+        """True if the next citation's passages state most of this uncited sentence.
+
+        Models often cite once at the end: "He first said X. Later he said Y [E1]."
+        """
+        later = next((k for k in kept[n + 1 :] if _CITE.search(k)), "")
+        eids = [c for c in _CITE.findall(later) if c in items]
+        words = set(tokenize(_CITE.sub(" ", kept[n])))
+        if not eids or not words:
+            return False
+        have: set[str] = set().union(*(index.sets[items[e].idx] for e in eids))
+        return len(words & have) / len(words) >= 0.6
+
     text = (
         " ".join(
             k
             for n, k in enumerate(kept)
-            # a cited or numeric claim, or the opening Yes/No verdict the cited sentences back
-            if _CITE.search(k) or _numbers(k) or (n == 0 and re.match(r"(?i)(yes|no)\b", k))
+            # a cited or numeric claim, the opening Yes/No verdict the cited sentences back, or a
+            # sentence the next citation supports
+            if _CITE.search(k)
+            or _numbers(k)
+            or (n == 0 and re.match(r"(?i)(yes|no)\b", k))
+            or backed_later(n)
         ).strip()
         or " ".join(kept).strip()
     )
@@ -1920,7 +1954,7 @@ class SessionMemory:
 
 
 # Bump when a change alters answers: saved answers from an older engine are not reused.
-ENGINE_VERSION = "1.5.6"
+ENGINE_VERSION = "1.5.7"
 
 
 class KnowledgeBase:

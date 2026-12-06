@@ -49,8 +49,11 @@ _ABBREVIATIONS = (
     "rs.", "v.", "mrs.", "smt.", "shri.", "sh.", "sr.", "jr.", "govt.", "dept.", "ors.", "anr.",
     "viz.", "para.", "paras.", "cl.", "s.", "ss.", "r.", "o.", "w.p.", "c.a.", "s.l.p.", "crl.",
     "j.", "jj.", "hon.", "re.", "p.", "pp.", "vol.", "ch.", "fig.",
+    "pvt.", "m/s.", "messrs.",
 )  # fmt: skip
 _ABBREVIATION_SET = frozenset(_ABBREVIATIONS)
+# initials such as "J.K.", "T.N." or "A." in names ("Author: J.K. Maheshwari") never end a sentence
+_INITIALS = re.compile(r"^\(?(?:[A-Z]\.){1,3}$")
 _CLAUSE_LABEL = re.compile(r"^(?:[A-Z]\.)?\d+(?:\.\d+)*\.?$")
 _CONTINUATION = re.compile(
     r"^(provided|however|except|unless|subject to|notwithstanding|in the event|if |where |"
@@ -111,6 +114,7 @@ def split_sentences(text: str) -> list[str]:
             if parts and (
                 # whole word only: "years." must still end a sentence although it ends in "rs."
                 parts[-1].split()[-1].lower().lstrip("(\"'") in _ABBREVIATION_SET
+                or _INITIALS.match(parts[-1].split()[-1])
                 or _CLAUSE_LABEL.match(parts[-1])
             ):
                 parts[-1] = f"{parts[-1]} {piece}"

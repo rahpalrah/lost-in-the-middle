@@ -1432,3 +1432,64 @@ def test_question_words_are_not_read_as_names_and_answer_kinds_are_not_missing()
     assert "17 January" in a["answer"]
     b = eng.ask("Can Section 100 of the Act be defeated by invoking Section 48 of the Act?")
     assert "cannot be defeated" in b["answer"]
+
+
+def test_yes_no_questions_with_and_in_the_subject_stay_whole() -> None:
+    from longdoc.rm3 import decompose
+
+    q = "Are the deceased and the complainant closely related to the accused persons?"
+    assert decompose(q) == [q]
+    q = "Did the High Court exceed its jurisdiction under Section 100 of the Civil Procedure Code, 1908?"
+    assert decompose(q) == [q]
+    # a new clause after "and" is still a second question; wh-questions still split as before
+    assert decompose("Is the fee refundable and when is it due?") == [
+        "Is the fee refundable?",
+        "when is it due?",
+    ]
+    assert (
+        len(decompose("What is the notice period and the liability cap for Project Kestrel-417?"))
+        == 2
+    )
+
+
+def test_strict_repair_keeps_sentences_backed_by_the_next_citation() -> None:
+    from longdoc.rm3 import Evidence, Finding, repair_finding
+
+    doc = Document.from_pages(
+        [
+            "Initially, the appellant stated that the deceased had gone to purchase manjha. "
+            "Thereafter, he stated that he had left the deceased on the road."
+        ]
+    )
+    idx = DocIndex.build("d", "d", doc)
+    items = {"E1": Evidence("E1", 0, idx.slices[0].text, 1.0, "retrieval")}
+    answer = (
+        "Initially, the appellant said the deceased had gone to purchase manjha. "
+        "Thereafter, he said he had left the deceased on the road [E1]."
+    )
+    out = repair_finding(Finding(answer, ["E1"], False, "m"), items, idx, "What did he say?", [])
+    assert "manjha" in out.text and "road" in out.text
+    # an unsupported uncited sentence is still dropped
+    bad = "The appellant was acquitted by a jury in Paris. He left the deceased on the road [E1]."
+    out = repair_finding(Finding(bad, ["E1"], False, "m"), items, idx, "What did he say?", [])
+    assert "Paris" not in out.text and "road" in out.text
+
+
+def test_full_bench_list_survives_strict_repair() -> None:
+    from longdoc.rm3 import Evidence, Finding, repair_finding
+
+    doc = Document.from_pages(
+        [
+            "Premshila Kuer vs Dr. Amrendra Narayan Yadav on 8 January, Author: J.K. Maheshwari Bench: Rajesh Bindal, J.K. Maheshwari"
+        ]
+    )
+    idx = DocIndex.build("d", "d", doc)
+    items = {"E1": Evidence("E1", 0, idx.slices[0].text, 1.0, "retrieval")}
+    out = repair_finding(
+        Finding("The bench was Rajesh Bindal and J.K. Maheshwari [E1].", ["E1"], False, "m"),
+        items,
+        idx,
+        "Who?",
+        [],
+    )
+    assert "Rajesh Bindal" in out.text and "Maheshwari" in out.text

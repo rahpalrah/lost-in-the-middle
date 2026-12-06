@@ -253,3 +253,18 @@ def test_indian_legal_abbreviations_do_not_end_sentences() -> None:
         "In State of Kerala v. Ramesh, see W.P. No. 12.",
         "Done.",
     ]
+
+
+def test_initials_and_company_forms_do_not_end_sentences() -> None:
+    from longdoc.extractive import split_sentences
+
+    header = "Premshila Kuer vs Dr. Amrendra Narayan Yadav on 8 January, Author: J.K. Maheshwari Bench: Rajesh Bindal, J.K. Maheshwari"
+    assert split_sentences(header) == [header]
+    assert split_sentences("The State Of Karnataka vs T.N. Sudhakar Reddy on 17 February.") == [
+        "The State Of Karnataka vs T.N. Sudhakar Reddy on 17 February."
+    ]
+    assert len(split_sentences("It was conducted by M/s. Rajkamal Industrial Pvt. Ltd.")) == 1
+    assert split_sentences("Paid by the U.S. Government. It was late.") == [
+        "Paid by the U.S. Government.",
+        "It was late.",
+    ]
