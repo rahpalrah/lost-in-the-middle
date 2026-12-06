@@ -257,3 +257,12 @@ def test_top_passage_is_the_best_scoring_quote_not_the_first() -> None:
     )
     top = pe._top_passage(text, "When was respondent Salman Khan arrested?")
     assert "2nd March 2024" in top and "Paragraph" not in top
+
+
+def test_judge_verdicts_are_read_through_formatting() -> None:
+    pe = _module()
+    assert pe._verdict("CORRECT") is True
+    assert pe._verdict("**Correct**") is True
+    assert pe._verdict("Verdict: INCORRECT.") is False
+    assert pe._verdict("incorrect - the date differs") is False
+    assert pe._verdict("") is None and pe._verdict("I cannot tell.") is None

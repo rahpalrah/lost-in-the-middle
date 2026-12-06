@@ -1076,30 +1076,41 @@ JUDGE_SYSTEM = (
 )
 
 
-def judge_answer(llm: LLMReasoner, question: str, reference: str, answer: str) -> bool | None:
-    """True/False from the judge model, None if it gave no usable verdict."""
+def _verdict(text: str) -> bool | None:
+    """CORRECT / INCORRECT from a judge reply, tolerating formatting ("**Correct**", "Verdict: ...")."""
+    t = re.sub(r"<think>.*?(</think>|$)", "", text, flags=re.S | re.I).upper()
+    words = re.findall(r"\b(INCORRECT|CORRECT)\b", t)
+    return None if not words else words[0] == "CORRECT"
+
+
+def judge_answer(
+    llm: LLMReasoner, question: str, reference: str, answer: str, raw: list[str] | None = None
+) -> bool | None:
+    """True/False from the judge model, None if it gave no usable verdict (after one retry)."""
     if not answer.strip() or answer.startswith(("error:", "cut:")):
         return None
     if "NOT FOUND" in answer.upper()[:40]:
         return False
-    msg = llm.client.beta.messages.create(
-        model=llm.model,
-        max_tokens=200,
-        system=JUDGE_SYSTEM,
-        messages=[
-            {
-                "role": "user",
-                "content": f"QUESTION: {question}\nREFERENCE: {reference}\nCANDIDATE: {answer}"
-                f"{llm.suffix}\nVerdict:",
-            }
-        ],
-    )
-    text = "".join(getattr(b, "text", "") for b in getattr(msg, "content", []))
-    text = re.sub(r"<think>.*?(</think>|$)", "", text, flags=re.S | re.I).strip().upper()
-    if text.startswith("INCORRECT"):
-        return False
-    if text.startswith("CORRECT"):
-        return True
+    text = ""
+    for _ in range(2):
+        msg = llm.client.beta.messages.create(
+            model=llm.model,
+            max_tokens=200,
+            system=JUDGE_SYSTEM,
+            messages=[
+                {
+                    "role": "user",
+                    "content": f"QUESTION: {question}\nREFERENCE: {reference}\nCANDIDATE: {answer}"
+                    f"{llm.suffix}\nVerdict:",
+                }
+            ],
+        )
+        text = "".join(getattr(b, "text", "") for b in getattr(msg, "content", []))
+        verdict = _verdict(text)
+        if verdict is not None:
+            return verdict
+    if raw is not None:
+        raw.append(text[:300])
     return None
 
 
@@ -1123,9 +1134,15 @@ def run_regrade(results: Path, llm: LLMReasoner) -> dict[str, Any]:
         if q.get("scored")
     }
     print(f"  judging {len(todo)} distinct answers with {llm.name}", file=sys.stderr)
+    no_verdict: list[dict[str, str]] = []
     for n, (question, answer, ref) in enumerate(sorted(todo), 1):
         try:
-            cache[(question, answer)] = judge_answer(llm, question, ref, answer)
+            replies: list[str] = []
+            cache[(question, answer)] = judge_answer(llm, question, ref, answer, replies)
+            if replies:
+                no_verdict.append(
+                    {"question": question, "answer": answer[:300], "reply": replies[0]}
+                )
         except (ProviderAuthError, ProviderPermissionError, ConfigurationError) as exc:
             # a wrong key or address fails every call: stop now instead of 1,000 times
             raise SystemExit(f"judge: {exc}") from exc
@@ -1203,6 +1220,7 @@ def run_regrade(results: Path, llm: LLMReasoner) -> dict[str, Any]:
         "comparisons": comparisons,
         "undecided": undecided,
         "distinct_answers_judged": len(todo),
+        "no_verdict": no_verdict,  # what the judge replied when no CORRECT/INCORRECT was found
     }
     return data
 
