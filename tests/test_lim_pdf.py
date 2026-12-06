@@ -79,3 +79,79 @@ def test_passage_found_despite_different_spacing_and_kept_whole_at_the_end() -> 
         pages, 15, "Nothing like this sentence appears anywhere at all.", 8000, 1.0
     )
     assert not ok and in_pdf in lost  # not found: the whole answer page still fits
+
+
+def test_a_case_any_system_failed_on_is_dropped_for_all() -> None:
+    pe = _module()
+    per = {
+        "full": [(True, "a", 1.0), (None, "error: filtered", 0.0), (False, "c", 1.0)],
+        "rag": [(True, "a", 1.0), (True, "b", 1.0), (None, "cut: ...", 1.0)],
+        "rm3": [(False, "a", 1.0), (True, "b", 1.0), (True, "c", 1.0)],
+    }
+    assert pe._common_valid(per) == [0]
+
+
+def test_mcnemar_counts_disagreements_and_gives_an_exact_p() -> None:
+    pe = _module()
+    same = pe.mcnemar([True, False, True], [True, False, True])
+    assert same["only_a"] == same["only_b"] == 0 and same["p"] == 1.0
+    a = [True] * 10 + [False] * 10
+    b = [False] * 10 + [False] * 10
+    t = pe.mcnemar(a, b)
+    assert (t["only_a"], t["only_b"], t["a_correct"], t["b_correct"]) == (10, 0, 10, 0)
+    assert abs(t["p"] - 2 / 2**10) < 1e-12  # exact binomial, two-sided
+    assert pe.mcnemar([True, False], [False, True])["p"] == 1.0
+
+
+class _Usage:
+    def __init__(self, n: int) -> None:
+        self.input_tokens = n
+
+
+class _Msg:
+    def __init__(self, n: int) -> None:
+        self.usage, self.content = _Usage(n), []
+
+
+class _FakeLLM:
+    """Reports input tokens as 50 (fixed overhead) + chars / 3."""
+
+    def __init__(self, name: str, custom_server: bool = False) -> None:
+        from types import SimpleNamespace
+
+        self.name, self.model, self.suffix = name, "m", ""
+        self.client = SimpleNamespace(
+            custom_server=custom_server,
+            beta=SimpleNamespace(messages=SimpleNamespace(create=self._create)),
+        )
+
+    def _create(self, **kw: object) -> _Msg:
+        content = kw["messages"][0]["content"]  # type: ignore[index]
+        body = content.split("<document>\n", 1)[1].split("\n</document>", 1)[0]
+        return _Msg(50 + len(body) // 3)
+
+
+def test_chars_per_token_is_measured_not_assumed() -> None:
+    pe = _module()
+    cpt = pe._chars_per_token(_FakeLLM("ollama:x"), "word " * 2000)
+    assert abs(cpt - 3.0) < 0.01  # the overhead cancels out
+
+
+def test_truncation_check_only_for_local_servers() -> None:
+    pe = _module()
+    assert pe._hosted(_FakeLLM("openai:gpt-5-mini"))
+    assert pe._hosted(_FakeLLM("anthropic:claude"))
+    assert not pe._hosted(_FakeLLM("ollama:qwen3"))
+    assert not pe._hosted(_FakeLLM("phi-3.5-mini"))  # llama.cpp
+    assert not pe._hosted(_FakeLLM("openai:local", custom_server=True))  # own server URL
+
+
+def test_reasoning_effort_reaches_the_openai_client() -> None:
+    import pytest
+
+    from longdoc.rm3 import make_llm
+
+    llm = make_llm("openai", model="gpt-5-mini", base_url="http://127.0.0.1:9/v1", reasoning_effort="minimal")
+    assert llm is not None and llm.client.reasoning_effort == "minimal"
+    with pytest.raises(SystemExit):
+        make_llm("ollama", model="q", reasoning_effort="minimal")

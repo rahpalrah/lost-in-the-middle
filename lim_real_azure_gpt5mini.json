@@ -1,0 +1,847 @@
+{
+ "pdf": "archive_supreme_court_judgments_2025_merged.pdf",
+ "pages": 4808,
+ "mode": "checked questions",
+ "n_per_cell": 20,
+ "windows_tokens": [
+  4000,
+  16000
+ ],
+ "depths": [
+  0.0,
+  0.25,
+  0.5,
+  0.75,
+  1.0
+ ],
+ "results": [
+  {
+   "system": "traditional RAG (extractive) | 4000 tok | depth 0%",
+   "correct": 19,
+   "n": 20,
+   "accuracy": 0.95,
+   "ci95": [
+    0.764,
+    0.991
+   ],
+   "latency_p50_ms": 5.3,
+   "system_name": "traditional RAG (extractive)",
+   "window": 4000,
+   "depth": 0.0,
+   "truncated": 0
+  },
+  {
+   "system": "RM3 (extractive) | 4000 tok | depth 0%",
+   "correct": 16,
+   "n": 20,
+   "accuracy": 0.8,
+   "ci95": [
+    0.584,
+    0.919
+   ],
+   "latency_p50_ms": 7.3,
+   "system_name": "RM3 (extractive)",
+   "window": 4000,
+   "depth": 0.0,
+   "truncated": 0
+  },
+  {
+   "system": "full context + openai:lavelle-gpt-5-mini | 4000 tok | depth 0%",
+   "correct": 11,
+   "n": 16,
+   "accuracy": 0.688,
+   "ci95": [
+    0.444,
+    0.858
+   ],
+   "latency_p50_ms": 2729.2,
+   "system_name": "full context + openai:lavelle-gpt-5-mini",
+   "window": 4000,
+   "depth": 0.0,
+   "truncated": 4
+  },
+  {
+   "system": "traditional RAG + openai:lavelle-gpt-5-mini | 4000 tok | depth 0%",
+   "correct": 16,
+   "n": 19,
+   "accuracy": 0.842,
+   "ci95": [
+    0.624,
+    0.945
+   ],
+   "latency_p50_ms": 2554.3,
+   "system_name": "traditional RAG + openai:lavelle-gpt-5-mini",
+   "window": 4000,
+   "depth": 0.0,
+   "truncated": 1
+  },
+  {
+   "system": "RM3 + openai:lavelle-gpt-5-mini | 4000 tok | depth 0%",
+   "correct": 15,
+   "n": 20,
+   "accuracy": 0.75,
+   "ci95": [
+    0.531,
+    0.888
+   ],
+   "latency_p50_ms": 2504.8,
+   "system_name": "RM3 + openai:lavelle-gpt-5-mini",
+   "window": 4000,
+   "depth": 0.0,
+   "truncated": 0
+  },
+  {
+   "system": "traditional RAG (extractive) | 4000 tok | depth 25%",
+   "correct": 19,
+   "n": 20,
+   "accuracy": 0.95,
+   "ci95": [
+    0.764,
+    0.991
+   ],
+   "latency_p50_ms": 5.3,
+   "system_name": "traditional RAG (extractive)",
+   "window": 4000,
+   "depth": 0.25,
+   "truncated": 0
+  },
+  {
+   "system": "RM3 (extractive) | 4000 tok | depth 25%",
+   "correct": 17,
+   "n": 20,
+   "accuracy": 0.85,
+   "ci95": [
+    0.64,
+    0.948
+   ],
+   "latency_p50_ms": 7.2,
+   "system_name": "RM3 (extractive)",
+   "window": 4000,
+   "depth": 0.25,
+   "truncated": 0
+  },
+  {
+   "system": "full context + openai:lavelle-gpt-5-mini | 4000 tok | depth 25%",
+   "correct": 17,
+   "n": 20,
+   "accuracy": 0.85,
+   "ci95": [
+    0.64,
+    0.948
+   ],
+   "latency_p50_ms": 2878.6,
+   "system_name": "full context + openai:lavelle-gpt-5-mini",
+   "window": 4000,
+   "depth": 0.25,
+   "truncated": 0
+  },
+  {
+   "system": "traditional RAG + openai:lavelle-gpt-5-mini | 4000 tok | depth 25%",
+   "correct": 16,
+   "n": 20,
+   "accuracy": 0.8,
+   "ci95": [
+    0.584,
+    0.919
+   ],
+   "latency_p50_ms": 2344.9,
+   "system_name": "traditional RAG + openai:lavelle-gpt-5-mini",
+   "window": 4000,
+   "depth": 0.25,
+   "truncated": 0
+  },
+  {
+   "system": "RM3 + openai:lavelle-gpt-5-mini | 4000 tok | depth 25%",
+   "correct": 14,
+   "n": 20,
+   "accuracy": 0.7,
+   "ci95": [
+    0.481,
+    0.855
+   ],
+   "latency_p50_ms": 2433.1,
+   "system_name": "RM3 + openai:lavelle-gpt-5-mini",
+   "window": 4000,
+   "depth": 0.25,
+   "truncated": 0
+  },
+  {
+   "system": "traditional RAG (extractive) | 4000 tok | depth 50%",
+   "correct": 19,
+   "n": 20,
+   "accuracy": 0.95,
+   "ci95": [
+    0.764,
+    0.991
+   ],
+   "latency_p50_ms": 5.5,
+   "system_name": "traditional RAG (extractive)",
+   "window": 4000,
+   "depth": 0.5,
+   "truncated": 0
+  },
+  {
+   "system": "RM3 (extractive) | 4000 tok | depth 50%",
+   "correct": 17,
+   "n": 20,
+   "accuracy": 0.85,
+   "ci95": [
+    0.64,
+    0.948
+   ],
+   "latency_p50_ms": 7.5,
+   "system_name": "RM3 (extractive)",
+   "window": 4000,
+   "depth": 0.5,
+   "truncated": 0
+  },
+  {
+   "system": "full context + openai:lavelle-gpt-5-mini | 4000 tok | depth 50%",
+   "correct": 16,
+   "n": 19,
+   "accuracy": 0.842,
+   "ci95": [
+    0.624,
+    0.945
+   ],
+   "latency_p50_ms": 2830.4,
+   "system_name": "full context + openai:lavelle-gpt-5-mini",
+   "window": 4000,
+   "depth": 0.5,
+   "truncated": 1
+  },
+  {
+   "system": "traditional RAG + openai:lavelle-gpt-5-mini | 4000 tok | depth 50%",
+   "correct": 15,
+   "n": 20,
+   "accuracy": 0.75,
+   "ci95": [
+    0.531,
+    0.888
+   ],
+   "latency_p50_ms": 3009.5,
+   "system_name": "traditional RAG + openai:lavelle-gpt-5-mini",
+   "window": 4000,
+   "depth": 0.5,
+   "truncated": 0
+  },
+  {
+   "system": "RM3 + openai:lavelle-gpt-5-mini | 4000 tok | depth 50%",
+   "correct": 17,
+   "n": 20,
+   "accuracy": 0.85,
+   "ci95": [
+    0.64,
+    0.948
+   ],
+   "latency_p50_ms": 2521.5,
+   "system_name": "RM3 + openai:lavelle-gpt-5-mini",
+   "window": 4000,
+   "depth": 0.5,
+   "truncated": 0
+  },
+  {
+   "system": "traditional RAG (extractive) | 4000 tok | depth 75%",
+   "correct": 19,
+   "n": 20,
+   "accuracy": 0.95,
+   "ci95": [
+    0.764,
+    0.991
+   ],
+   "latency_p50_ms": 10.8,
+   "system_name": "traditional RAG (extractive)",
+   "window": 4000,
+   "depth": 0.75,
+   "truncated": 0
+  },
+  {
+   "system": "RM3 (extractive) | 4000 tok | depth 75%",
+   "correct": 16,
+   "n": 20,
+   "accuracy": 0.8,
+   "ci95": [
+    0.584,
+    0.919
+   ],
+   "latency_p50_ms": 16.0,
+   "system_name": "RM3 (extractive)",
+   "window": 4000,
+   "depth": 0.75,
+   "truncated": 0
+  },
+  {
+   "system": "full context + openai:lavelle-gpt-5-mini | 4000 tok | depth 75%",
+   "correct": 13,
+   "n": 17,
+   "accuracy": 0.765,
+   "ci95": [
+    0.527,
+    0.904
+   ],
+   "latency_p50_ms": 2796.4,
+   "system_name": "full context + openai:lavelle-gpt-5-mini",
+   "window": 4000,
+   "depth": 0.75,
+   "truncated": 3
+  },
+  {
+   "system": "traditional RAG + openai:lavelle-gpt-5-mini | 4000 tok | depth 75%",
+   "correct": 17,
+   "n": 19,
+   "accuracy": 0.895,
+   "ci95": [
+    0.686,
+    0.971
+   ],
+   "latency_p50_ms": 2699.7,
+   "system_name": "traditional RAG + openai:lavelle-gpt-5-mini",
+   "window": 4000,
+   "depth": 0.75,
+   "truncated": 1
+  },
+  {
+   "system": "RM3 + openai:lavelle-gpt-5-mini | 4000 tok | depth 75%",
+   "correct": 15,
+   "n": 20,
+   "accuracy": 0.75,
+   "ci95": [
+    0.531,
+    0.888
+   ],
+   "latency_p50_ms": 2638.5,
+   "system_name": "RM3 + openai:lavelle-gpt-5-mini",
+   "window": 4000,
+   "depth": 0.75,
+   "truncated": 0
+  },
+  {
+   "system": "traditional RAG (extractive) | 4000 tok | depth 100%",
+   "correct": 19,
+   "n": 20,
+   "accuracy": 0.95,
+   "ci95": [
+    0.764,
+    0.991
+   ],
+   "latency_p50_ms": 12.7,
+   "system_name": "traditional RAG (extractive)",
+   "window": 4000,
+   "depth": 1.0,
+   "truncated": 0
+  },
+  {
+   "system": "RM3 (extractive) | 4000 tok | depth 100%",
+   "correct": 16,
+   "n": 20,
+   "accuracy": 0.8,
+   "ci95": [
+    0.584,
+    0.919
+   ],
+   "latency_p50_ms": 17.6,
+   "system_name": "RM3 (extractive)",
+   "window": 4000,
+   "depth": 1.0,
+   "truncated": 0
+  },
+  {
+   "system": "full context + openai:lavelle-gpt-5-mini | 4000 tok | depth 100%",
+   "correct": 15,
+   "n": 18,
+   "accuracy": 0.833,
+   "ci95": [
+    0.608,
+    0.942
+   ],
+   "latency_p50_ms": 2725.1,
+   "system_name": "full context + openai:lavelle-gpt-5-mini",
+   "window": 4000,
+   "depth": 1.0,
+   "truncated": 2
+  },
+  {
+   "system": "traditional RAG + openai:lavelle-gpt-5-mini | 4000 tok | depth 100%",
+   "correct": 17,
+   "n": 20,
+   "accuracy": 0.85,
+   "ci95": [
+    0.64,
+    0.948
+   ],
+   "latency_p50_ms": 2496.6,
+   "system_name": "traditional RAG + openai:lavelle-gpt-5-mini",
+   "window": 4000,
+   "depth": 1.0,
+   "truncated": 0
+  },
+  {
+   "system": "RM3 + openai:lavelle-gpt-5-mini | 4000 tok | depth 100%",
+   "correct": 15,
+   "n": 20,
+   "accuracy": 0.75,
+   "ci95": [
+    0.531,
+    0.888
+   ],
+   "latency_p50_ms": 2664.8,
+   "system_name": "RM3 + openai:lavelle-gpt-5-mini",
+   "window": 4000,
+   "depth": 1.0,
+   "truncated": 0
+  },
+  {
+   "system": "traditional RAG (extractive) | 16000 tok | depth 0%",
+   "correct": 19,
+   "n": 20,
+   "accuracy": 0.95,
+   "ci95": [
+    0.764,
+    0.991
+   ],
+   "latency_p50_ms": 40.3,
+   "system_name": "traditional RAG (extractive)",
+   "window": 16000,
+   "depth": 0.0,
+   "truncated": 0
+  },
+  {
+   "system": "RM3 (extractive) | 16000 tok | depth 0%",
+   "correct": 15,
+   "n": 20,
+   "accuracy": 0.75,
+   "ci95": [
+    0.531,
+    0.888
+   ],
+   "latency_p50_ms": 53.2,
+   "system_name": "RM3 (extractive)",
+   "window": 16000,
+   "depth": 0.0,
+   "truncated": 0
+  },
+  {
+   "system": "full context + openai:lavelle-gpt-5-mini | 16000 tok | depth 0%",
+   "correct": 14,
+   "n": 18,
+   "accuracy": 0.778,
+   "ci95": [
+    0.548,
+    0.91
+   ],
+   "latency_p50_ms": 4542.7,
+   "system_name": "full context + openai:lavelle-gpt-5-mini",
+   "window": 16000,
+   "depth": 0.0,
+   "truncated": 2
+  },
+  {
+   "system": "traditional RAG + openai:lavelle-gpt-5-mini | 16000 tok | depth 0%",
+   "correct": 16,
+   "n": 19,
+   "accuracy": 0.842,
+   "ci95": [
+    0.624,
+    0.945
+   ],
+   "latency_p50_ms": 2684.2,
+   "system_name": "traditional RAG + openai:lavelle-gpt-5-mini",
+   "window": 16000,
+   "depth": 0.0,
+   "truncated": 1
+  },
+  {
+   "system": "RM3 + openai:lavelle-gpt-5-mini | 16000 tok | depth 0%",
+   "correct": 15,
+   "n": 20,
+   "accuracy": 0.75,
+   "ci95": [
+    0.531,
+    0.888
+   ],
+   "latency_p50_ms": 3065.2,
+   "system_name": "RM3 + openai:lavelle-gpt-5-mini",
+   "window": 16000,
+   "depth": 0.0,
+   "truncated": 0
+  },
+  {
+   "system": "traditional RAG (extractive) | 16000 tok | depth 25%",
+   "correct": 19,
+   "n": 20,
+   "accuracy": 0.95,
+   "ci95": [
+    0.764,
+    0.991
+   ],
+   "latency_p50_ms": 27.9,
+   "system_name": "traditional RAG (extractive)",
+   "window": 16000,
+   "depth": 0.25,
+   "truncated": 0
+  },
+  {
+   "system": "RM3 (extractive) | 16000 tok | depth 25%",
+   "correct": 15,
+   "n": 20,
+   "accuracy": 0.75,
+   "ci95": [
+    0.531,
+    0.888
+   ],
+   "latency_p50_ms": 56.2,
+   "system_name": "RM3 (extractive)",
+   "window": 16000,
+   "depth": 0.25,
+   "truncated": 0
+  },
+  {
+   "system": "full context + openai:lavelle-gpt-5-mini | 16000 tok | depth 25%",
+   "correct": 13,
+   "n": 19,
+   "accuracy": 0.684,
+   "ci95": [
+    0.46,
+    0.846
+   ],
+   "latency_p50_ms": 4646.2,
+   "system_name": "full context + openai:lavelle-gpt-5-mini",
+   "window": 16000,
+   "depth": 0.25,
+   "truncated": 1
+  },
+  {
+   "system": "traditional RAG + openai:lavelle-gpt-5-mini | 16000 tok | depth 25%",
+   "correct": 18,
+   "n": 20,
+   "accuracy": 0.9,
+   "ci95": [
+    0.699,
+    0.972
+   ],
+   "latency_p50_ms": 2436.8,
+   "system_name": "traditional RAG + openai:lavelle-gpt-5-mini",
+   "window": 16000,
+   "depth": 0.25,
+   "truncated": 0
+  },
+  {
+   "system": "RM3 + openai:lavelle-gpt-5-mini | 16000 tok | depth 25%",
+   "correct": 15,
+   "n": 20,
+   "accuracy": 0.75,
+   "ci95": [
+    0.531,
+    0.888
+   ],
+   "latency_p50_ms": 2866.3,
+   "system_name": "RM3 + openai:lavelle-gpt-5-mini",
+   "window": 16000,
+   "depth": 0.25,
+   "truncated": 0
+  },
+  {
+   "system": "traditional RAG (extractive) | 16000 tok | depth 50%",
+   "correct": 19,
+   "n": 20,
+   "accuracy": 0.95,
+   "ci95": [
+    0.764,
+    0.991
+   ],
+   "latency_p50_ms": 46.5,
+   "system_name": "traditional RAG (extractive)",
+   "window": 16000,
+   "depth": 0.5,
+   "truncated": 0
+  },
+  {
+   "system": "RM3 (extractive) | 16000 tok | depth 50%",
+   "correct": 15,
+   "n": 20,
+   "accuracy": 0.75,
+   "ci95": [
+    0.531,
+    0.888
+   ],
+   "latency_p50_ms": 66.4,
+   "system_name": "RM3 (extractive)",
+   "window": 16000,
+   "depth": 0.5,
+   "truncated": 0
+  },
+  {
+   "system": "full context + openai:lavelle-gpt-5-mini | 16000 tok | depth 50%",
+   "correct": 14,
+   "n": 20,
+   "accuracy": 0.7,
+   "ci95": [
+    0.481,
+    0.855
+   ],
+   "latency_p50_ms": 4140.7,
+   "system_name": "full context + openai:lavelle-gpt-5-mini",
+   "window": 16000,
+   "depth": 0.5,
+   "truncated": 0
+  },
+  {
+   "system": "traditional RAG + openai:lavelle-gpt-5-mini | 16000 tok | depth 50%",
+   "correct": 16,
+   "n": 20,
+   "accuracy": 0.8,
+   "ci95": [
+    0.584,
+    0.919
+   ],
+   "latency_p50_ms": 2354.9,
+   "system_name": "traditional RAG + openai:lavelle-gpt-5-mini",
+   "window": 16000,
+   "depth": 0.5,
+   "truncated": 0
+  },
+  {
+   "system": "RM3 + openai:lavelle-gpt-5-mini | 16000 tok | depth 50%",
+   "correct": 16,
+   "n": 20,
+   "accuracy": 0.8,
+   "ci95": [
+    0.584,
+    0.919
+   ],
+   "latency_p50_ms": 2867.8,
+   "system_name": "RM3 + openai:lavelle-gpt-5-mini",
+   "window": 16000,
+   "depth": 0.5,
+   "truncated": 0
+  },
+  {
+   "system": "traditional RAG (extractive) | 16000 tok | depth 75%",
+   "correct": 19,
+   "n": 20,
+   "accuracy": 0.95,
+   "ci95": [
+    0.764,
+    0.991
+   ],
+   "latency_p50_ms": 43.6,
+   "system_name": "traditional RAG (extractive)",
+   "window": 16000,
+   "depth": 0.75,
+   "truncated": 0
+  },
+  {
+   "system": "RM3 (extractive) | 16000 tok | depth 75%",
+   "correct": 15,
+   "n": 20,
+   "accuracy": 0.75,
+   "ci95": [
+    0.531,
+    0.888
+   ],
+   "latency_p50_ms": 65.2,
+   "system_name": "RM3 (extractive)",
+   "window": 16000,
+   "depth": 0.75,
+   "truncated": 0
+  },
+  {
+   "system": "full context + openai:lavelle-gpt-5-mini | 16000 tok | depth 75%",
+   "correct": 13,
+   "n": 20,
+   "accuracy": 0.65,
+   "ci95": [
+    0.433,
+    0.819
+   ],
+   "latency_p50_ms": 4609.8,
+   "system_name": "full context + openai:lavelle-gpt-5-mini",
+   "window": 16000,
+   "depth": 0.75,
+   "truncated": 0
+  },
+  {
+   "system": "traditional RAG + openai:lavelle-gpt-5-mini | 16000 tok | depth 75%",
+   "correct": 15,
+   "n": 20,
+   "accuracy": 0.75,
+   "ci95": [
+    0.531,
+    0.888
+   ],
+   "latency_p50_ms": 2301.6,
+   "system_name": "traditional RAG + openai:lavelle-gpt-5-mini",
+   "window": 16000,
+   "depth": 0.75,
+   "truncated": 0
+  },
+  {
+   "system": "RM3 + openai:lavelle-gpt-5-mini | 16000 tok | depth 75%",
+   "correct": 16,
+   "n": 20,
+   "accuracy": 0.8,
+   "ci95": [
+    0.584,
+    0.919
+   ],
+   "latency_p50_ms": 3300.0,
+   "system_name": "RM3 + openai:lavelle-gpt-5-mini",
+   "window": 16000,
+   "depth": 0.75,
+   "truncated": 0
+  },
+  {
+   "system": "traditional RAG (extractive) | 16000 tok | depth 100%",
+   "correct": 19,
+   "n": 20,
+   "accuracy": 0.95,
+   "ci95": [
+    0.764,
+    0.991
+   ],
+   "latency_p50_ms": 17.2,
+   "system_name": "traditional RAG (extractive)",
+   "window": 16000,
+   "depth": 1.0,
+   "truncated": 0
+  },
+  {
+   "system": "RM3 (extractive) | 16000 tok | depth 100%",
+   "correct": 16,
+   "n": 20,
+   "accuracy": 0.8,
+   "ci95": [
+    0.584,
+    0.919
+   ],
+   "latency_p50_ms": 21.7,
+   "system_name": "RM3 (extractive)",
+   "window": 16000,
+   "depth": 1.0,
+   "truncated": 0
+  },
+  {
+   "system": "full context + openai:lavelle-gpt-5-mini | 16000 tok | depth 100%",
+   "correct": 15,
+   "n": 19,
+   "accuracy": 0.789,
+   "ci95": [
+    0.567,
+    0.915
+   ],
+   "latency_p50_ms": 3646.5,
+   "system_name": "full context + openai:lavelle-gpt-5-mini",
+   "window": 16000,
+   "depth": 1.0,
+   "truncated": 1
+  },
+  {
+   "system": "traditional RAG + openai:lavelle-gpt-5-mini | 16000 tok | depth 100%",
+   "correct": 16,
+   "n": 20,
+   "accuracy": 0.8,
+   "ci95": [
+    0.584,
+    0.919
+   ],
+   "latency_p50_ms": 2513.9,
+   "system_name": "traditional RAG + openai:lavelle-gpt-5-mini",
+   "window": 16000,
+   "depth": 1.0,
+   "truncated": 0
+  },
+  {
+   "system": "RM3 + openai:lavelle-gpt-5-mini | 16000 tok | depth 100%",
+   "correct": 14,
+   "n": 20,
+   "accuracy": 0.7,
+   "ci95": [
+    0.481,
+    0.855
+   ],
+   "latency_p50_ms": 2825.9,
+   "system_name": "RM3 + openai:lavelle-gpt-5-mini",
+   "window": 16000,
+   "depth": 1.0,
+   "truncated": 0
+  }
+ ],
+ "matrix": {
+  "traditional RAG (extractive) @ 4000 tok": {
+   "0%": "19/20",
+   "25%": "19/20",
+   "50%": "19/20",
+   "75%": "19/20",
+   "100%": "19/20"
+  },
+  "RM3 (extractive) @ 4000 tok": {
+   "0%": "16/20",
+   "25%": "17/20",
+   "50%": "17/20",
+   "75%": "16/20",
+   "100%": "16/20"
+  },
+  "full context + openai:lavelle-gpt-5-mini @ 4000 tok": {
+   "0%": "11/16 (4 cut)",
+   "25%": "17/20",
+   "50%": "16/19 (1 cut)",
+   "75%": "13/17 (3 cut)",
+   "100%": "15/18 (2 cut)"
+  },
+  "traditional RAG + openai:lavelle-gpt-5-mini @ 4000 tok": {
+   "0%": "16/19 (1 cut)",
+   "25%": "16/20",
+   "50%": "15/20",
+   "75%": "17/19 (1 cut)",
+   "100%": "17/20"
+  },
+  "RM3 + openai:lavelle-gpt-5-mini @ 4000 tok": {
+   "0%": "15/20",
+   "25%": "14/20",
+   "50%": "17/20",
+   "75%": "15/20",
+   "100%": "15/20"
+  },
+  "traditional RAG (extractive) @ 16000 tok": {
+   "0%": "19/20",
+   "25%": "19/20",
+   "50%": "19/20",
+   "75%": "19/20",
+   "100%": "19/20"
+  },
+  "RM3 (extractive) @ 16000 tok": {
+   "0%": "15/20",
+   "25%": "15/20",
+   "50%": "15/20",
+   "75%": "15/20",
+   "100%": "16/20"
+  },
+  "full context + openai:lavelle-gpt-5-mini @ 16000 tok": {
+   "0%": "14/18 (2 cut)",
+   "25%": "13/19 (1 cut)",
+   "50%": "14/20",
+   "75%": "13/20",
+   "100%": "15/19 (1 cut)"
+  },
+  "traditional RAG + openai:lavelle-gpt-5-mini @ 16000 tok": {
+   "0%": "16/19 (1 cut)",
+   "25%": "18/20",
+   "50%": "16/20",
+   "75%": "15/20",
+   "100%": "16/20"
+  },
+  "RM3 + openai:lavelle-gpt-5-mini @ 16000 tok": {
+   "0%": "15/20",
+   "25%": "15/20",
+   "50%": "16/20",
+   "75%": "16/20",
+   "100%": "14/20"
+  }
+ },
+ "passages_found": [
+  200,
+  200
+ ],
+ "task": "lim-pdf",
+ "elapsed_s": 3285.1
+}

@@ -2855,8 +2855,15 @@ def make_llm(
     base_url: str | None = None,
     n_ctx: int = 4096,
     max_tokens: int = 160,
+    reasoning_effort: str | None = None,
 ) -> LLMReasoner | None:
-    """``none`` | ``local`` (llama.cpp GGUF) | ``ollama`` | ``openai`` | ``anthropic``."""
+    """``none`` | ``local`` (llama.cpp GGUF) | ``ollama`` | ``openai`` | ``anthropic``.
+
+    ``reasoning_effort`` (openai only, for example ``"minimal"``): reasoning models such as
+    gpt-5 otherwise spend a small answer budget on hidden reasoning and return empty text.
+    """
+    if reasoning_effort and kind != "openai":
+        raise SystemExit("--reasoning-effort applies to --llm openai only")
     if kind in ("", "none", None):
         return None
     if kind == "local":
@@ -2891,7 +2898,9 @@ def make_llm(
         if not model:
             raise SystemExit(f"--llm {kind} needs --model")
         return LLMReasoner(
-            make_client(kind, base_url=base_url) if kind == "openai" else make_client(kind),
+            make_client(kind, base_url=base_url, reasoning_effort=reasoning_effort)
+            if kind == "openai"
+            else make_client(kind),
             model,
             name=f"{kind}:{model}",
             max_tokens=max_tokens,
@@ -4514,6 +4523,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     ap.add_argument("--base-url", help="Server URL for --llm ollama/openai")
     ap.add_argument(
+        "--reasoning-effort",
+        help="--llm openai reasoning models (gpt-5 ...): e.g. minimal, so a short answer "
+        "budget is not spent on hidden reasoning",
+    )
+    ap.add_argument(
         "--full-context-chars",
         type=int,
         default=12_000,
@@ -4626,6 +4640,7 @@ def _run(args: argparse.Namespace) -> int:
         base_url=args.base_url,
         n_ctx=args.n_ctx,
         max_tokens=args.max_tokens,
+        reasoning_effort=args.reasoning_effort,
     )
     profile = store.profile(llm.name) if llm else None
     embedder = make_embedder(args.embed)

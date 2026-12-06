@@ -749,10 +749,54 @@ def _plant(window: list[tuple[int | None, str]], depth: float, fact: str) -> lis
     return texts
 
 
-def _full_context_answer(llm: LLMReasoner, text: str, question: str) -> tuple[str, int]:
+def _hosted(llm: LLMReasoner) -> bool:
+    """A hosted API (OpenAI, Azure OpenAI, Anthropic) rejects a prompt that is too long with an
+    error; it never cuts it silently. Only local servers (Ollama, llama.cpp) do that."""
+    return llm.name.startswith(("openai:", "anthropic:")) and not getattr(
+        llm.client, "custom_server", False
+    )
+
+
+def _chars_per_token(llm: LLMReasoner, sample: str) -> float:
+    """Measure the model's own characters per token from two probe prompts of different
+    lengths (the difference cancels the fixed system/question overhead). Falls back to the
+    rough constant when the server reports no usage."""
+    short, long_ = sample[:1000], sample[:4000]
+    try:
+        _, t1 = _full_context_answer(llm, short, "Probe.", max_tokens=1)
+        _, t2 = _full_context_answer(llm, long_, "Probe.", max_tokens=1)
+    except Exception as exc:  # the probe is best effort
+        print(f"  ! chars-per-token probe failed ({exc}); assuming {_CHARS_PER_TOKEN}", file=sys.stderr)
+        return _CHARS_PER_TOKEN
+    if t2 <= t1 or len(long_) <= len(short):
+        return _CHARS_PER_TOKEN
+    return (len(long_) - len(short)) / (t2 - t1)
+
+
+def _common_valid(per: dict[str, list[tuple[bool | None, str, float]]]) -> list[int]:
+    """Cases every system answered (no error, refusal or cut): each system is scored on exactly
+    these, so a failure in one system cannot bias its row."""
+    n = min((len(r) for r in per.values()), default=0)
+    return [k for k in range(n) if all(r[k][0] is not None for r in per.values())]
+
+
+def mcnemar(a: list[bool], b: list[bool]) -> dict[str, Any]:
+    """Exact two-sided McNemar test on paired outcomes (same questions, two systems)."""
+    from math import comb
+
+    only_a = sum(1 for x, y in zip(a, b) if x and not y)
+    only_b = sum(1 for x, y in zip(a, b) if y and not x)
+    m = only_a + only_b
+    p = 1.0 if m == 0 else min(1.0, 2 * sum(comb(m, i) for i in range(min(only_a, only_b) + 1)) / 2**m)
+    return {"n": len(a), "a_correct": sum(a), "b_correct": sum(b), "only_a": only_a, "only_b": only_b, "p": p}
+
+
+def _full_context_answer(
+    llm: LLMReasoner, text: str, question: str, max_tokens: int = 60
+) -> tuple[str, int]:
     msg = llm.client.beta.messages.create(
         model=llm.model,
-        max_tokens=60,
+        max_tokens=max_tokens,
         system="Answer the question using only the document. Answer in a few words.",
         messages=[
             {
@@ -835,6 +879,12 @@ def run_lim_pdf(
 
     rows: list[dict[str, Any]] = []
     matrix: dict[str, dict[str, Any]] = {}
+    # (system, window) -> {(depth, case index): correct}, over cases every system answered
+    paired: dict[tuple[str, int], dict[tuple[float, int], bool]] = {}
+    cpt: float | None = None  # chars per token; None = no silent-truncation check
+    if llm is not None and not _hosted(llm):
+        cpt = _chars_per_token(llm, "\n\n".join(t for _, t in pages[:20]))
+        print(f"  measured {cpt:.2f} characters per token for {llm.name}")
     for w in windows:
         for d in depths:
             cases = [case(w, d, i) for i in range(n)]
@@ -867,45 +917,100 @@ def run_lim_pdf(
                     ).ask(q)["answer"],
                     0,
                 )
+            per: dict[str, list[tuple[bool | None, str, float]]] = {}
             for name, fn in systems.items():
-                oks, lat, truncated = [], [], 0
+                res: list[tuple[bool | None, str, float]] = []
                 for texts, q, gold in cases:
                     t0 = time.perf_counter()
                     try:
                         ans, seen = fn(texts, q)
-                    except Exception as exc:  # e.g. the window does not fit the model
+                    except Exception as exc:  # refusal, content filter, window too big ...
                         print(f"  ! {name} {w} tok depth {d}: {exc}", file=sys.stderr)
-                        truncated += 1
+                        res.append((None, f"error: {exc}", 0.0))
                         continue
-                    lat.append((time.perf_counter() - t0) * 1000)
-                    sent = sum(len(x) for x in texts) / _CHARS_PER_TOKEN
-                    if seen and seen < 0.6 * sent:
-                        truncated += 1
+                    ms = (time.perf_counter() - t0) * 1000
+                    sent = sum(len(x) for x in texts) / cpt if cpt else 0.0
+                    if seen and sent and seen < 0.6 * sent:  # silently cut by a local server
+                        res.append((None, f"cut: server saw {seen} of ~{sent:.0f} tokens", ms))
                         continue
-                    oks.append(_qa_hit(ans, gold, q) if checked else hit(ans, gold))
-                row = summary(f"{name} | {w} tok | depth {d:.0%}", oks, lat)
-                row.update(system_name=name, window=w, depth=d, truncated=truncated)
+                    res.append((_qa_hit(ans, gold, q) if checked else hit(ans, gold), ans, ms))
+                per[name] = res
+            valid = _common_valid(per)
+            for name, res in per.items():
+                failed = sum(1 for r in res if r[0] is None)
+                oks = [bool(res[k][0]) for k in valid]
+                row = summary(f"{name} | {w} tok | depth {d:.0%}", oks, [res[k][2] for k in valid])
+                row.update(
+                    system_name=name,
+                    window=w,
+                    depth=d,
+                    failed=failed,
+                    dropped=len(res) - len(valid),
+                    per_question=[
+                        {
+                            "case": k,
+                            "question": cases[k][1],
+                            "expect": cases[k][2],
+                            "ok": r[0],
+                            "answer": r[1][:400],
+                            "scored": k in valid,
+                        }
+                        for k, r in enumerate(res)
+                    ],
+                )
                 rows.append(row)
-                show([row])
+                show([{key: v for key, v in row.items() if key != "per_question"}])
+                for k in valid:
+                    paired.setdefault((name, w), {})[(d, k)] = bool(res[k][0])
+                dropped = len(res) - len(valid)
                 matrix.setdefault(f"{name} @ {w} tok", {})[f"{d:.0%}"] = (
-                    f"{row['correct']}/{row['n']}" + (f" ({truncated} cut)" if truncated else "")
+                    f"{row['correct']}/{row['n']}" + (f" ({dropped} drop)" if dropped else "")
                 )
     if located:
         print(
             f"\n  checked passages found in the PDF text: {sum(located)}/{len(located)} "
             "(the rest keep their whole page inside the window)"
         )
-    print("\nAccuracy by answer depth (truncated cases excluded):")
+    print(
+        "\nAccuracy by answer depth (a case any system failed on is dropped for all systems):"
+    )
     heads = [f"{d:.0%}" for d in depths]
     print(f"  {'system @ window':<52}" + "".join(f"{h:>14}" for h in heads))
     for key, cells in matrix.items():
         print(f"  {key:<52}" + "".join(f"{cells.get(h, '-'):>14}" for h in heads))
-    if any(r["truncated"] for r in rows):
+    if any(str(q["answer"]).startswith("cut:") for r in rows for q in r["per_question"]):
         print(
             "\n  Some full-context prompts were cut by the model server. For Ollama raise the "
             "context (a model built with num_ctx, or OLLAMA_CONTEXT_LENGTH) and re-run.",
             file=sys.stderr,
         )
+    # Paired significance: same questions, two systems (or one system at two window sizes).
+    comparisons: list[dict[str, Any]] = []
+
+    def compare(a: tuple[str, int], b: tuple[str, int]) -> None:
+        keys = sorted(set(paired.get(a, {})) & set(paired.get(b, {})))
+        if keys:
+            t = mcnemar([paired[a][k] for k in keys], [paired[b][k] for k in keys])
+            comparisons.append({"a": f"{a[0]} @ {a[1]}", "b": f"{b[0]} @ {b[1]}", **t})
+
+    names = list(dict.fromkeys(s for s, _ in paired))
+    for w in windows:
+        for i, s1 in enumerate(names):
+            for s2 in names[i + 1 :]:
+                compare((s1, w), (s2, w))
+    if checked:  # the same questions at every window, so windows can be paired too
+        for s in names:
+            for i, w1 in enumerate(windows):
+                for w2 in windows[i + 1 :]:
+                    compare((s, w1), (s, w2))
+    if comparisons:
+        print("\nMcNemar (paired, all depths; p < 0.05 = a real difference):")
+        for c in comparisons:
+            print(
+                f"  {c['a']:<52} {c['a_correct']:>4}/{c['n']:<4} vs {c['b']:<52} "
+                f"{c['b_correct']:>4}/{c['n']:<4} only-a {c['only_a']:>3} only-b "
+                f"{c['only_b']:>3}  p={c['p']:.4f}"
+            )
     return {
         "pdf": pdf.name,
         "pages": len(pages),
@@ -915,6 +1020,8 @@ def run_lim_pdf(
         "depths": depths,
         "results": rows,
         "matrix": matrix,
+        "comparisons": comparisons,
+        "chars_per_token": cpt,
         "passages_found": [sum(located), len(located)],
     }
 
@@ -935,6 +1042,11 @@ def main() -> int:
     ap.add_argument("--llm", default="none")
     ap.add_argument("--model")
     ap.add_argument(
+        "--reasoning-effort",
+        help="--llm openai reasoning models (gpt-5 ...): e.g. minimal, else the short answer "
+        "budget goes to hidden reasoning and answers come back empty",
+    )
+    ap.add_argument(
         "--n-ctx",
         type=int,
         default=4096,
@@ -946,7 +1058,16 @@ def main() -> int:
     ap.add_argument("--qa", type=Path, help="lim-pdf: draft-qa file with checked questions")
     ap.add_argument("--lengths", default="2000,8000,32000", help="ruler haystack sizes in words")
     args = ap.parse_args()
-    llm = make_llm(args.llm, model=args.model, n_ctx=args.n_ctx) if args.llm != "none" else None
+    llm = (
+        make_llm(
+            args.llm,
+            model=args.model,
+            n_ctx=args.n_ctx,
+            reasoning_effort=args.reasoning_effort,
+        )
+        if args.llm != "none"
+        else None
+    )
     t0 = time.time()
     if args.task == "lim":
         res = run_lim(args.data, args.n, llm, args.seed)

@@ -1,0 +1,436 @@
+{
+ "pdf": "archive_supreme_court_judgments_2025_merged.pdf",
+ "pages": 4808,
+ "mode": "checked questions",
+ "n_per_cell": 20,
+ "windows_tokens": [
+  16000
+ ],
+ "depths": [
+  0.0,
+  0.25,
+  0.5,
+  0.75,
+  1.0
+ ],
+ "results": [
+  {
+   "system": "traditional RAG (extractive) | 16000 tok | depth 0%",
+   "correct": 19,
+   "n": 20,
+   "accuracy": 0.95,
+   "ci95": [
+    0.764,
+    0.991
+   ],
+   "latency_p50_ms": 41.5,
+   "system_name": "traditional RAG (extractive)",
+   "window": 16000,
+   "depth": 0.0,
+   "truncated": 0
+  },
+  {
+   "system": "RM3 (extractive) | 16000 tok | depth 0%",
+   "correct": 15,
+   "n": 20,
+   "accuracy": 0.75,
+   "ci95": [
+    0.531,
+    0.888
+   ],
+   "latency_p50_ms": 59.1,
+   "system_name": "RM3 (extractive)",
+   "window": 16000,
+   "depth": 0.0,
+   "truncated": 0
+  },
+  {
+   "system": "full context + ollama:qwen3:4b-instruct | 16000 tok | depth 0%",
+   "correct": 12,
+   "n": 20,
+   "accuracy": 0.6,
+   "ci95": [
+    0.387,
+    0.781
+   ],
+   "latency_p50_ms": 10759.9,
+   "system_name": "full context + ollama:qwen3:4b-instruct",
+   "window": 16000,
+   "depth": 0.0,
+   "truncated": 0
+  },
+  {
+   "system": "traditional RAG + ollama:qwen3:4b-instruct | 16000 tok | depth 0%",
+   "correct": 18,
+   "n": 20,
+   "accuracy": 0.9,
+   "ci95": [
+    0.699,
+    0.972
+   ],
+   "latency_p50_ms": 1925.2,
+   "system_name": "traditional RAG + ollama:qwen3:4b-instruct",
+   "window": 16000,
+   "depth": 0.0,
+   "truncated": 0
+  },
+  {
+   "system": "RM3 + ollama:qwen3:4b-instruct | 16000 tok | depth 0%",
+   "correct": 16,
+   "n": 20,
+   "accuracy": 0.8,
+   "ci95": [
+    0.584,
+    0.919
+   ],
+   "latency_p50_ms": 1340.9,
+   "system_name": "RM3 + ollama:qwen3:4b-instruct",
+   "window": 16000,
+   "depth": 0.0,
+   "truncated": 0
+  },
+  {
+   "system": "traditional RAG (extractive) | 16000 tok | depth 25%",
+   "correct": 19,
+   "n": 20,
+   "accuracy": 0.95,
+   "ci95": [
+    0.764,
+    0.991
+   ],
+   "latency_p50_ms": 23.9,
+   "system_name": "traditional RAG (extractive)",
+   "window": 16000,
+   "depth": 0.25,
+   "truncated": 0
+  },
+  {
+   "system": "RM3 (extractive) | 16000 tok | depth 25%",
+   "correct": 15,
+   "n": 20,
+   "accuracy": 0.75,
+   "ci95": [
+    0.531,
+    0.888
+   ],
+   "latency_p50_ms": 24.9,
+   "system_name": "RM3 (extractive)",
+   "window": 16000,
+   "depth": 0.25,
+   "truncated": 0
+  },
+  {
+   "system": "full context + ollama:qwen3:4b-instruct | 16000 tok | depth 25%",
+   "correct": 13,
+   "n": 20,
+   "accuracy": 0.65,
+   "ci95": [
+    0.433,
+    0.819
+   ],
+   "latency_p50_ms": 10539.6,
+   "system_name": "full context + ollama:qwen3:4b-instruct",
+   "window": 16000,
+   "depth": 0.25,
+   "truncated": 0
+  },
+  {
+   "system": "traditional RAG + ollama:qwen3:4b-instruct | 16000 tok | depth 25%",
+   "correct": 18,
+   "n": 20,
+   "accuracy": 0.9,
+   "ci95": [
+    0.699,
+    0.972
+   ],
+   "latency_p50_ms": 2639.5,
+   "system_name": "traditional RAG + ollama:qwen3:4b-instruct",
+   "window": 16000,
+   "depth": 0.25,
+   "truncated": 0
+  },
+  {
+   "system": "RM3 + ollama:qwen3:4b-instruct | 16000 tok | depth 25%",
+   "correct": 16,
+   "n": 20,
+   "accuracy": 0.8,
+   "ci95": [
+    0.584,
+    0.919
+   ],
+   "latency_p50_ms": 1448.0,
+   "system_name": "RM3 + ollama:qwen3:4b-instruct",
+   "window": 16000,
+   "depth": 0.25,
+   "truncated": 0
+  },
+  {
+   "system": "traditional RAG (extractive) | 16000 tok | depth 50%",
+   "correct": 19,
+   "n": 20,
+   "accuracy": 0.95,
+   "ci95": [
+    0.764,
+    0.991
+   ],
+   "latency_p50_ms": 23.2,
+   "system_name": "traditional RAG (extractive)",
+   "window": 16000,
+   "depth": 0.5,
+   "truncated": 0
+  },
+  {
+   "system": "RM3 (extractive) | 16000 tok | depth 50%",
+   "correct": 15,
+   "n": 20,
+   "accuracy": 0.75,
+   "ci95": [
+    0.531,
+    0.888
+   ],
+   "latency_p50_ms": 26.0,
+   "system_name": "RM3 (extractive)",
+   "window": 16000,
+   "depth": 0.5,
+   "truncated": 0
+  },
+  {
+   "system": "full context + ollama:qwen3:4b-instruct | 16000 tok | depth 50%",
+   "correct": 16,
+   "n": 20,
+   "accuracy": 0.8,
+   "ci95": [
+    0.584,
+    0.919
+   ],
+   "latency_p50_ms": 10736.6,
+   "system_name": "full context + ollama:qwen3:4b-instruct",
+   "window": 16000,
+   "depth": 0.5,
+   "truncated": 0
+  },
+  {
+   "system": "traditional RAG + ollama:qwen3:4b-instruct | 16000 tok | depth 50%",
+   "correct": 18,
+   "n": 20,
+   "accuracy": 0.9,
+   "ci95": [
+    0.699,
+    0.972
+   ],
+   "latency_p50_ms": 1802.4,
+   "system_name": "traditional RAG + ollama:qwen3:4b-instruct",
+   "window": 16000,
+   "depth": 0.5,
+   "truncated": 0
+  },
+  {
+   "system": "RM3 + ollama:qwen3:4b-instruct | 16000 tok | depth 50%",
+   "correct": 16,
+   "n": 20,
+   "accuracy": 0.8,
+   "ci95": [
+    0.584,
+    0.919
+   ],
+   "latency_p50_ms": 1309.2,
+   "system_name": "RM3 + ollama:qwen3:4b-instruct",
+   "window": 16000,
+   "depth": 0.5,
+   "truncated": 0
+  },
+  {
+   "system": "traditional RAG (extractive) | 16000 tok | depth 75%",
+   "correct": 19,
+   "n": 20,
+   "accuracy": 0.95,
+   "ci95": [
+    0.764,
+    0.991
+   ],
+   "latency_p50_ms": 26.4,
+   "system_name": "traditional RAG (extractive)",
+   "window": 16000,
+   "depth": 0.75,
+   "truncated": 0
+  },
+  {
+   "system": "RM3 (extractive) | 16000 tok | depth 75%",
+   "correct": 15,
+   "n": 20,
+   "accuracy": 0.75,
+   "ci95": [
+    0.531,
+    0.888
+   ],
+   "latency_p50_ms": 25.8,
+   "system_name": "RM3 (extractive)",
+   "window": 16000,
+   "depth": 0.75,
+   "truncated": 0
+  },
+  {
+   "system": "full context + ollama:qwen3:4b-instruct | 16000 tok | depth 75%",
+   "correct": 15,
+   "n": 20,
+   "accuracy": 0.75,
+   "ci95": [
+    0.531,
+    0.888
+   ],
+   "latency_p50_ms": 10720.2,
+   "system_name": "full context + ollama:qwen3:4b-instruct",
+   "window": 16000,
+   "depth": 0.75,
+   "truncated": 0
+  },
+  {
+   "system": "traditional RAG + ollama:qwen3:4b-instruct | 16000 tok | depth 75%",
+   "correct": 18,
+   "n": 20,
+   "accuracy": 0.9,
+   "ci95": [
+    0.699,
+    0.972
+   ],
+   "latency_p50_ms": 1960.1,
+   "system_name": "traditional RAG + ollama:qwen3:4b-instruct",
+   "window": 16000,
+   "depth": 0.75,
+   "truncated": 0
+  },
+  {
+   "system": "RM3 + ollama:qwen3:4b-instruct | 16000 tok | depth 75%",
+   "correct": 17,
+   "n": 20,
+   "accuracy": 0.85,
+   "ci95": [
+    0.64,
+    0.948
+   ],
+   "latency_p50_ms": 1329.8,
+   "system_name": "RM3 + ollama:qwen3:4b-instruct",
+   "window": 16000,
+   "depth": 0.75,
+   "truncated": 0
+  },
+  {
+   "system": "traditional RAG (extractive) | 16000 tok | depth 100%",
+   "correct": 19,
+   "n": 20,
+   "accuracy": 0.95,
+   "ci95": [
+    0.764,
+    0.991
+   ],
+   "latency_p50_ms": 37.2,
+   "system_name": "traditional RAG (extractive)",
+   "window": 16000,
+   "depth": 1.0,
+   "truncated": 0
+  },
+  {
+   "system": "RM3 (extractive) | 16000 tok | depth 100%",
+   "correct": 16,
+   "n": 20,
+   "accuracy": 0.8,
+   "ci95": [
+    0.584,
+    0.919
+   ],
+   "latency_p50_ms": 46.1,
+   "system_name": "RM3 (extractive)",
+   "window": 16000,
+   "depth": 1.0,
+   "truncated": 0
+  },
+  {
+   "system": "full context + ollama:qwen3:4b-instruct | 16000 tok | depth 100%",
+   "correct": 16,
+   "n": 20,
+   "accuracy": 0.8,
+   "ci95": [
+    0.584,
+    0.919
+   ],
+   "latency_p50_ms": 10272.3,
+   "system_name": "full context + ollama:qwen3:4b-instruct",
+   "window": 16000,
+   "depth": 1.0,
+   "truncated": 0
+  },
+  {
+   "system": "traditional RAG + ollama:qwen3:4b-instruct | 16000 tok | depth 100%",
+   "correct": 19,
+   "n": 20,
+   "accuracy": 0.95,
+   "ci95": [
+    0.764,
+    0.991
+   ],
+   "latency_p50_ms": 1970.2,
+   "system_name": "traditional RAG + ollama:qwen3:4b-instruct",
+   "window": 16000,
+   "depth": 1.0,
+   "truncated": 0
+  },
+  {
+   "system": "RM3 + ollama:qwen3:4b-instruct | 16000 tok | depth 100%",
+   "correct": 15,
+   "n": 20,
+   "accuracy": 0.75,
+   "ci95": [
+    0.531,
+    0.888
+   ],
+   "latency_p50_ms": 1450.7,
+   "system_name": "RM3 + ollama:qwen3:4b-instruct",
+   "window": 16000,
+   "depth": 1.0,
+   "truncated": 0
+  }
+ ],
+ "matrix": {
+  "traditional RAG (extractive) @ 16000 tok": {
+   "0%": "19/20",
+   "25%": "19/20",
+   "50%": "19/20",
+   "75%": "19/20",
+   "100%": "19/20"
+  },
+  "RM3 (extractive) @ 16000 tok": {
+   "0%": "15/20",
+   "25%": "15/20",
+   "50%": "15/20",
+   "75%": "15/20",
+   "100%": "16/20"
+  },
+  "full context + ollama:qwen3:4b-instruct @ 16000 tok": {
+   "0%": "12/20",
+   "25%": "13/20",
+   "50%": "16/20",
+   "75%": "15/20",
+   "100%": "16/20"
+  },
+  "traditional RAG + ollama:qwen3:4b-instruct @ 16000 tok": {
+   "0%": "18/20",
+   "25%": "18/20",
+   "50%": "18/20",
+   "75%": "18/20",
+   "100%": "19/20"
+  },
+  "RM3 + ollama:qwen3:4b-instruct @ 16000 tok": {
+   "0%": "16/20",
+   "25%": "16/20",
+   "50%": "16/20",
+   "75%": "17/20",
+   "100%": "15/20"
+  }
+ },
+ "passages_found": [
+  100,
+  100
+ ],
+ "task": "lim-pdf",
+ "elapsed_s": 1545.8
+}
