@@ -1,0 +1,151 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1920px;height:1080px;overflow:hidden;background:#0b1f33;font-family:Inter,"DejaVu Sans",Arial,sans-serif;color:#fff}
+#bg{position:absolute;inset:0;background:radial-gradient(circle at 80% 10%,#1c4b78 0,#0b1f33 50%)}
+.scene{position:absolute;inset:0;padding:90px 150px 130px;opacity:0;display:flex;flex-direction:column;justify-content:center}
+.k{font-size:30px;letter-spacing:6px;font-weight:700;color:#7cc4ff;text-transform:uppercase;margin-bottom:26px}
+h1{font-size:96px;line-height:1.05;font-weight:800;letter-spacing:-2px}
+h2{font-size:72px;line-height:1.1;font-weight:800;letter-spacing:-1px;margin-bottom:46px}
+.t{color:#5eead4}
+.sub{font-size:40px;color:#b8c7d9;line-height:1.4;margin-top:34px}
+.el{opacity:0}
+.cards{display:grid;grid-template-columns:1fr 1fr;gap:40px}
+.card{background:#132f4c;border-radius:24px;padding:44px 48px;font-size:36px;line-height:1.4;color:#d7e2ee}
+.card b{display:block;font-size:44px;color:#fff;margin-bottom:16px}
+.bad{color:#fca5a5;font-weight:700}
+.steps{display:flex;flex-direction:column;gap:22px}
+.step{display:flex;align-items:center;gap:30px;background:#132f4c;border-radius:20px;padding:24px 34px;font-size:38px}
+.step .n{width:64px;height:64px;border-radius:50%;background:#0f766e;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:32px;flex:none}
+.facts{display:grid;grid-template-columns:repeat(4,1fr);gap:30px;margin-top:20px}
+.fact{background:#132f4c;border-radius:22px;padding:40px 30px;text-align:center}
+.fact .v{font-size:76px;font-weight:800;color:#5eead4}
+.fact .l{font-size:28px;color:#b8c7d9;margin-top:10px;line-height:1.3}
+.bars{display:flex;flex-direction:column;gap:30px}
+.bar{display:grid;grid-template-columns:250px 1fr 130px;align-items:center;gap:22px;font-size:32px}
+.track{height:54px;background:#132f4c;border-radius:12px;overflow:hidden}
+.fill{height:100%;border-radius:12px;width:0}
+.val{font-weight:800;font-size:38px;text-align:right}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:70px}
+.lbl{font-size:30px;letter-spacing:3px;text-transform:uppercase;color:#8fa6bf;font-weight:700;margin-bottom:26px}
+.note{font-size:30px;color:#8fa6bf;margin-top:34px}
+.wins{display:flex;flex-direction:column;gap:24px}
+.win{display:grid;grid-template-columns:1fr 330px 160px;align-items:center;background:#132f4c;border-radius:20px;padding:26px 36px;font-size:36px}
+.win .num{font-weight:800;font-size:42px;text-align:center}
+.badge{background:#0f766e;color:#ccfbf1;border-radius:999px;padding:10px 0;text-align:center;font-weight:800;font-size:30px}
+.end{display:flex;flex-direction:column;justify-content:center;height:100%}
+.url{font-size:52px;font-weight:800;color:#5eead4;margin-top:40px}
+#prog{position:absolute;left:0;bottom:0;height:8px;background:#5eead4;width:0}
+.cap{position:absolute;left:150px;right:150px;bottom:54px;font-size:30px;color:#8fa6bf}
+</style></head><body>
+<div id="bg"></div>
+
+<div class="scene" id="s0" data-a="0" data-b="6.5">
+  <div class="k el" data-t="0.2">RM3-RAG++ · open-source research</div>
+  <h1 class="el" data-t="0.6">Why does AI miss the answer<br>in a <span class="t">3,000-page</span> document?</h1>
+  <div class="sub el" data-t="2.2">A better way to ask questions about long documents — tested fairly.</div>
+</div>
+
+<div class="scene" id="s1" data-a="6.5" data-b="15">
+  <div class="k el" data-t="6.7">The problem</div>
+  <h2 class="el" data-t="7.0">Two usual approaches — both have gaps</h2>
+  <div class="cards">
+    <div class="card el" data-t="8.0"><b>📄 Paste the whole document</b>The model reads everything for every question.<br><span class="bad">Slow and expensive.</span></div>
+    <div class="card el" data-t="10.0"><b>🔍 Standard RAG</b>Sends only the few passages most similar to the question.<br><span class="bad">Misses answers spread across several places.</span></div>
+  </div>
+</div>
+
+<div class="scene" id="s2" data-a="15" data-b="26">
+  <div class="k el" data-t="15.2">How RM3-RAG++ works</div>
+  <h2 class="el" data-t="15.5">Hard questions become small, checkable steps</h2>
+  <div class="steps">
+    <div class="step el" data-t="16.6"><div class="n">1</div>Split multi-part questions into focused sub-questions</div>
+    <div class="step el" data-t="18.2"><div class="n">2</div>Retrieve evidence for each sub-question separately</div>
+    <div class="step el" data-t="19.8"><div class="n">3</div>Follow aliases and cross-references to the real answer</div>
+    <div class="step el" data-t="21.4"><div class="n">4</div>Check every required piece of evidence was found</div>
+    <div class="step el" data-t="23.0"><div class="n">5</div>Verify each claim against the passage it cites</div>
+  </div>
+</div>
+
+<div class="scene" id="s3" data-a="26" data-b="33">
+  <div class="k el" data-t="26.2">The test</div>
+  <h2 class="el" data-t="26.5">Real legal case judgements, graded on meaning</h2>
+  <div class="facts">
+    <div class="fact el" data-t="27.4"><div class="v">79</div><div class="l">verified questions</div></div>
+    <div class="fact el" data-t="28.2"><div class="v">3,000+</div><div class="l">pages of judgements</div></div>
+    <div class="fact el" data-t="29.0"><div class="v">16k</div><div class="l">token window, answer at 5 positions</div></div>
+    <div class="fact el" data-t="29.8"><div class="v">AI judge</div><div class="l">paired significance tests, gpt-5-mini</div></div>
+  </div>
+</div>
+
+<div class="scene" id="s4" data-a="33" data-b="45">
+  <div class="k el" data-t="33.2">Results with a capable AI model</div>
+  <h2 class="el" data-t="33.5">Same accuracy — <span class="t">3.7× faster</span> than reading everything</h2>
+  <div class="split">
+    <div>
+      <div class="lbl el" data-t="34.4">Accuracy (graded by AI judge)</div>
+      <div class="bars">
+        <div class="bar el" data-t="34.8"><span>Standard RAG</span><div class="track"><div class="fill" data-w="87.3" data-t="35.0" style="background:#94a3b8"></div></div><span class="val">87%</span></div>
+        <div class="bar el" data-t="35.2"><span>Whole document</span><div class="track"><div class="fill" data-w="86.0" data-t="35.4" style="background:#94a3b8"></div></div><span class="val">86%</span></div>
+        <div class="bar el" data-t="35.6"><span>RM3-RAG++</span><div class="track"><div class="fill" data-w="85.2" data-t="35.8" style="background:#5eead4"></div></div><span class="val">85%</span></div>
+      </div>
+      <div class="note el" data-t="37.5">Statistically tied (all p &gt; 0.4)</div>
+    </div>
+    <div>
+      <div class="lbl el" data-t="39.0">Seconds per answer</div>
+      <div class="bars">
+        <div class="bar el" data-t="39.4"><span>Whole document</span><div class="track"><div class="fill" data-w="100" data-t="39.6" style="background:#fca5a5"></div></div><span class="val">9.0 s</span></div>
+        <div class="bar el" data-t="39.8"><span>Standard RAG</span><div class="track"><div class="fill" data-w="27.8" data-t="40.0" style="background:#94a3b8"></div></div><span class="val">2.5 s</span></div>
+        <div class="bar el" data-t="40.2"><span>RM3-RAG++</span><div class="track"><div class="fill" data-w="26.7" data-t="40.4" style="background:#5eead4"></div></div><span class="val">2.4 s</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="scene" id="s5" data-a="45" data-b="55">
+  <div class="k el" data-t="45.2">Where RM3-RAG++ beats standard RAG</div>
+  <h2 class="el" data-t="45.5">Four measured wins</h2>
+  <div class="wins">
+    <div class="win el" data-t="46.4"><span>Answers spread over several passages or a chain</span><span class="num"><span style="color:#94a3b8">0–2</span> → <span class="t">10</span> / 10</span><span class="badge">RM3</span></div>
+    <div class="win el" data-t="48.0"><span>Picks the right evidence with no AI model</span><span class="num"><span style="color:#94a3b8">69%</span> → <span class="t">80%</span></span><span class="badge">RM3</span></div>
+    <div class="win el" data-t="49.6"><span>Empty answers (tight answer budget)</span><span class="num"><span style="color:#94a3b8">10–14%</span> → <span class="t">0%</span></span><span class="badge">RM3</span></div>
+    <div class="win el" data-t="51.2"><span>Every claim verified against its source</span><span class="num"><span style="color:#94a3b8">No</span> → <span class="t">Yes</span></span><span class="badge">RM3</span></div>
+  </div>
+</div>
+
+<div class="scene" id="s6" data-a="55" data-b="60.5">
+  <div class="end">
+    <div class="k el" data-t="55.2">Use RM3 for multi-part, multi-hop &amp; “find every…” questions</div>
+    <h1 class="el" data-t="55.6">Open source.<br><span class="t">Reproducible.</span> Verified.</h1>
+    <div class="url el" data-t="56.6">github.com/rahpalrah/lost-in-the-middle</div>
+    <div class="sub el" data-t="57.4">Rahul Agnihotri · RM3-RAG++ · MIT licence · whitepaper on ResearchGate</div>
+  </div>
+</div>
+
+<div class="cap" id="cap">Multi-passage result: RULER tasks, 2k–64k words, Phi-3.5. Other results: legal case judgements, gpt-5-mini, judge-graded.</div>
+<div id="prog"></div>
+
+<script>
+const ease = x => x < 0 ? 0 : x > 1 ? 1 : 1 - Math.pow(1 - x, 3);
+function render(t) {
+  document.querySelectorAll('.scene').forEach(s => {
+    const a = +s.dataset.a, b = +s.dataset.b;
+    let o = Math.min(ease((t - a) / 0.5), 1 - ease((t - (b - 0.5)) / 0.5));
+    s.style.opacity = Math.max(0, o);
+  });
+  document.querySelectorAll('.el').forEach(e => {
+    const p = ease((t - +e.dataset.t) / 0.6);
+    e.style.opacity = p;
+    e.style.transform = `translateY(${(1 - p) * 28}px)`;
+  });
+  document.querySelectorAll('.fill').forEach(f => {
+    const p = ease((t - +f.dataset.t) / 1.2);
+    f.style.width = (p * +f.dataset.w) + '%';
+  });
+  const cap = document.getElementById('cap');
+  cap.style.opacity = (t > 45 && t < 55) ? Math.min(ease((t - 45.4) / 0.6), 1 - ease((t - 54.5) / 0.5)) : 0;
+  document.getElementById('prog').style.width = (t / 60 * 100) + '%';
+}
+window.render = render; render(0);
+</script>
+</body></html>
