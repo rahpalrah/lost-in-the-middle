@@ -1,0 +1,139 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+@page { size: 1080px 1350px; margin: 0; }
+*{box-sizing:border-box;margin:0;padding:0}
+html{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+body{font-family:Inter,"DejaVu Sans",Arial,sans-serif;color:#fff;background:#0b1f33}
+.s{width:1080px;height:1350px;position:relative;overflow:hidden;padding:96px 84px 120px;
+   background:radial-gradient(circle at 85% 8%,#1c4b78 0,#0b1f33 48%);break-after:page;display:flex;flex-direction:column}
+.k{font-size:24px;letter-spacing:5px;font-weight:700;color:#7cc4ff;text-transform:uppercase;margin-bottom:22px}
+h1{font-size:84px;line-height:1.05;font-weight:800;letter-spacing:-2px}
+h2{font-size:60px;line-height:1.1;font-weight:800;letter-spacing:-1px;margin-bottom:40px}
+.t{color:#5eead4}
+p,.p{font-size:32px;line-height:1.45;color:#c9d6e3}
+.sub{font-size:34px;color:#b8c7d9;line-height:1.4;margin-top:30px}
+.card{background:#132f4c;border-radius:22px;padding:36px 40px;margin-bottom:26px}
+.card b{display:block;font-size:38px;color:#fff;margin-bottom:12px}
+.card .p{font-size:29px}
+.bad{color:#fca5a5;font-weight:700}
+.good{color:#5eead4;font-weight:700}
+.step{display:flex;gap:26px;align-items:flex-start;background:#132f4c;border-radius:20px;padding:26px 32px;margin-bottom:20px}
+.n{width:58px;height:58px;border-radius:50%;background:#0f766e;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:28px;flex:none}
+.step .h{font-size:33px;font-weight:700;margin-bottom:6px}
+.step .d{font-size:26px;color:#b8c7d9;line-height:1.4}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+.fact{background:#132f4c;border-radius:20px;padding:34px 30px}
+.fact .v{font-size:64px;font-weight:800;color:#5eead4}
+.fact .l{font-size:26px;color:#b8c7d9;margin-top:8px;line-height:1.35}
+.bars{margin-bottom:40px}
+.lbl{font-size:24px;letter-spacing:3px;text-transform:uppercase;color:#8fa6bf;font-weight:700;margin:10px 0 22px}
+.bar{display:grid;grid-template-columns:270px 1fr 120px;align-items:center;gap:22px;font-size:30px;margin-bottom:18px}
+.track{height:46px;background:#132f4c;border-radius:10px;overflow:hidden}
+.fill{height:100%;border-radius:10px}
+.val{font-weight:800;font-size:34px;text-align:right}
+.note{font-size:24px;color:#8fa6bf;line-height:1.4}
+.win{display:grid;grid-template-columns:1fr 310px;gap:20px;align-items:center;background:#132f4c;border-radius:20px;padding:28px 34px;margin-bottom:20px}
+.win .q{font-size:31px;font-weight:600;line-height:1.3}
+.win .q span{display:block;font-size:23px;color:#8fa6bf;font-weight:500;margin-top:6px}
+.win .num{font-size:38px;font-weight:800;text-align:right;white-space:nowrap}
+.grey{color:#94a3b8}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+.box{border:2px solid #1e4a73;border-radius:20px;padding:30px 32px}
+.box b{display:block;font-size:24px;letter-spacing:2px;text-transform:uppercase;margin-bottom:14px}
+.box .p{font-size:28px}
+.foot{position:absolute;left:84px;right:84px;bottom:46px;display:flex;justify-content:space-between;font-size:22px;color:#8fa6bf}
+.foot b{color:#fff}
+.tag{display:inline-block;background:#132f4c;border:1px solid #1e4a73;border-radius:999px;padding:12px 24px;font-size:26px;margin:0 12px 14px 0;color:#d7e2ee}
+.url{font-size:40px;font-weight:800;color:#5eead4;margin-top:30px}
+</style></head><body>
+
+<section class="s">
+  <div class="k">Open-source research · Rahul Agnihotri</div>
+  <h1>Why does AI miss the answer in a <span class="t">3,000-page</span> document?</h1>
+  <div class="sub">RM3-RAG++: a better way to ask questions about long documents — and how it compares when tested fairly.</div>
+  <div style="flex:1"></div>
+  <div class="two">
+    <div class="box"><b class="t">Inside</b><div class="p">The problem · how RM3 works · the test · results · where it wins · when to use it</div></div>
+    <div class="box"><b style="color:#cbd5e1">Swipe →</b><div class="p">7 slides, every number measured and graded on meaning</div></div>
+  </div>
+  <div class="foot"><span>RM3-RAG++</span><span>1 / 7</span></div>
+</section>
+
+<section class="s">
+  <div class="k">The problem</div>
+  <h2>Two usual approaches — both have gaps</h2>
+  <div class="card"><b>📄 Paste the whole document</b><div class="p">The model reads every page for every question. It works, but it is <span class="bad">slow and expensive</span>, and every question pays for the whole document.</div></div>
+  <div class="card"><b>🔍 Standard RAG</b><div class="p">Sends only the few passages most similar to the question. Fast — but it <span class="bad">misses answers spread across several places</span>: “the notice period <i>and</i> the liability cap”, “the rate in Schedule C”, “list every case dismissed for delay”.</div></div>
+  <div class="card"><b>The gap</b><div class="p">Nothing in standard RAG notices that a piece of evidence is missing — it simply answers from what it found.</div></div>
+  <div class="foot"><span>RM3-RAG++</span><span>2 / 7</span></div>
+</section>
+
+<section class="s">
+  <div class="k">How RM3-RAG++ works</div>
+  <h2>Hard questions become small, checkable steps</h2>
+  <div class="step"><div class="n">1</div><div><div class="h">Decompose</div><div class="d">Multi-part questions are split into focused sub-questions, each with its own small context.</div></div></div>
+  <div class="step"><div class="n">2</div><div><div class="h">Retrieve per part</div><div class="d">Fine-grained passages are found for every sub-question, not just for the question as a whole.</div></div></div>
+  <div class="step"><div class="n">3</div><div><div class="h">Resolve dependencies</div><div class="d">Aliases, codes and cross-references (“see Schedule C”) are followed to the passage that holds the answer.</div></div></div>
+  <div class="step"><div class="n">4</div><div><div class="h">Check coverage</div><div class="d">Every required piece of evidence must be found; gaps trigger a targeted second search before answering.</div></div></div>
+  <div class="step"><div class="n">5</div><div><div class="h">Verify</div><div class="d">Every claim is checked against the passage it cites — or the answer is an honest “not found”.</div></div></div>
+  <div class="foot"><span>RM3-RAG++</span><span>3 / 7</span></div>
+</section>
+
+<section class="s">
+  <div class="k">The test</div>
+  <h2>Real legal case judgements, graded on meaning</h2>
+  <div class="grid">
+    <div class="fact"><div class="v">79</div><div class="l">verified questions</div></div>
+    <div class="fact"><div class="v">3,000+</div><div class="l">pages of legal case judgements</div></div>
+    <div class="fact"><div class="v">16k</div><div class="l">token window, answer placed at 5 positions</div></div>
+    <div class="fact"><div class="v">385</div><div class="l">paired answers per system</div></div>
+  </div>
+  <div class="card" style="margin-top:30px"><b>Fair by design</b><div class="p">Same questions and the same answer budget for every system · gpt-5-mini · graded by an AI judge that compares meaning, not keywords · paired significance tests (McNemar).</div></div>
+  <div class="foot"><span>RM3-RAG++</span><span>4 / 7</span></div>
+</section>
+
+<section class="s">
+  <div class="k">Results with a capable AI model</div>
+  <h2>Same accuracy — <span class="t">3.7× faster</span> than reading everything</h2>
+  <div class="bars">
+    <div class="lbl">Accuracy, graded by AI judge</div>
+    <div class="bar"><span>Standard RAG</span><div class="track"><div class="fill" style="width:87.3%;background:#94a3b8"></div></div><span class="val">87%</span></div>
+    <div class="bar"><span>Whole document</span><div class="track"><div class="fill" style="width:86%;background:#94a3b8"></div></div><span class="val">86%</span></div>
+    <div class="bar"><span>RM3-RAG++</span><div class="track"><div class="fill" style="width:85.2%;background:#5eead4"></div></div><span class="val">85%</span></div>
+    <div class="note">Statistically tied — no difference is significant (all p &gt; 0.4).</div>
+  </div>
+  <div class="bars">
+    <div class="lbl">Seconds per answer</div>
+    <div class="bar"><span>Whole document</span><div class="track"><div class="fill" style="width:100%;background:#fca5a5"></div></div><span class="val">9.0 s</span></div>
+    <div class="bar"><span>Standard RAG</span><div class="track"><div class="fill" style="width:27.8%;background:#94a3b8"></div></div><span class="val">2.5 s</span></div>
+    <div class="bar"><span>RM3-RAG++</span><div class="track"><div class="fill" style="width:26.7%;background:#5eead4"></div></div><span class="val">2.4 s</span></div>
+  </div>
+  <div class="foot"><span>RM3-RAG++</span><span>5 / 7</span></div>
+</section>
+
+<section class="s">
+  <div class="k">Where RM3-RAG++ beats standard RAG</div>
+  <h2>Four measured wins</h2>
+  <div class="win"><div class="q">Answers spread over several passages or a chain<span>RULER tasks, 2k–64k words, Phi-3.5</span></div><div class="num"><span class="grey">0–2</span> → <span class="t">10</span>/10</div></div>
+  <div class="win"><div class="q">Picks the right evidence with no AI model<span>legal judgements, single best answer each</span></div><div class="num"><span class="grey">69%</span> → <span class="t">80%</span></div></div>
+  <div class="win"><div class="q">Empty answers<span>reasoning model, tight answer budget</span></div><div class="num"><span class="grey">10–14%</span> → <span class="t">0%</span></div></div>
+  <div class="win"><div class="q">Every claim verified against its cited source<span>or an honest “not found”</span></div><div class="num"><span class="grey">No</span> → <span class="t">Yes</span></div></div>
+  <div class="note" style="margin-top:14px">Single-fact questions with a capable model: tie (87% vs 85%).</div>
+  <div class="foot"><span>RM3-RAG++</span><span>6 / 7</span></div>
+</section>
+
+<section class="s">
+  <div class="k">When to use which</div>
+  <h2>Pick the tool for the question</h2>
+  <div class="two">
+    <div class="box"><b class="t">Use RM3-RAG++</b><div class="p">Multi-part, multi-hop &amp; “find every…” questions · no-LLM, offline or confidential documents · answers that must be cited and checked</div></div>
+    <div class="box"><b style="color:#cbd5e1">Standard RAG is fine</b><div class="p">Simple single-fact lookups with a capable LLM</div></div>
+  </div>
+  <div style="flex:1"></div>
+  <h1 style="font-size:70px">Open source.<br><span class="t">Reproducible.</span> Verified.</h1>
+  <div class="url">github.com/rahpalrah/lost-in-the-middle</div>
+  <div class="sub" style="font-size:28px">MIT licence · code, benchmarks and per-question results · whitepaper on ResearchGate</div>
+  <div class="foot"><span><b>Rahul Agnihotri</b> · ORCID 0009-0009-9645-1386</span><span>7 / 7</span></div>
+</section>
+
+</body></html>
