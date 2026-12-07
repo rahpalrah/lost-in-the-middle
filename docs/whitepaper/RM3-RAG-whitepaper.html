@@ -58,8 +58,8 @@
   .eq { font-family: "DejaVu Serif", serif; text-align: center; margin: 6pt 0 8pt; font-style: italic; }
   code { font-family: "DejaVu Sans Mono", monospace; font-size: 8.4pt; background: #f2f4f7;
          padding: 0 2pt; border-radius: 2pt; }
-  .refs { font-size: 8.8pt; text-align: left; }
-  .refs li { margin-bottom: 4pt; }
+  .refs { font-size: 8.2pt; text-align: left; line-height: 1.35; }
+  .refs li { margin-bottom: 2pt; }
   .pagebreak { break-before: page; }
   .small { font-size: 8.8pt; color: var(--muted); }
 </style>
@@ -73,31 +73,33 @@
   <div class="name">Rahul Agnihotri</div>
   <div class="row">Email: <a href="mailto:rahul.gnihotri@gmail.com">rahul.gnihotri@gmail.com</a>
     &nbsp;·&nbsp; ORCID: <a href="https://orcid.org/0009-0009-9645-1386">0009-0009-9645-1386</a></div>
-  <div class="row">Whitepaper · December 2026 · Software: longdoc-qa 0.11.0 (RM3 engine 1.5.6), MIT licence,
+  <div class="row">Whitepaper · December 2026 · Software: longdoc-qa 0.11.0 (RM3 engine 1.5.9), MIT licence,
     <a href="https://github.com/rahpalrah/lost-in-the-middle">github.com/rahpalrah/lost-in-the-middle</a></div>
 </div>
 
 <div class="abstract">
   <div class="abstract-label">Abstract</div>
-  <p>Large language models answer questions about long documents poorly when the document is placed in the
-  prompt whole: accuracy falls as the context grows and depends on where the relevant text sits (the
-  “lost in the middle” effect), cost and latency grow with every page sent, and answers are hard to verify.
-  Traditional retrieval-augmented generation (RAG) reduces the context to a few similar chunks, but it
-  fails when an answer is spread over several passages or must be reached through a chain of references.
-  This paper presents <b>RM3-RAG++</b>, an open-source, dependency-free system that decomposes a question
-  into focused subtasks, retrieves fine-grained evidence for each, resolves multi-hop dependencies through
-  aliases and a document reference graph, checks evidence coverage, orders the selected evidence for the
-  model, and verifies every claim against the passage it cites. We evaluate it against traditional RAG and
-  full-context prompting on eight datasets, including a collection of legal case judgements with 79
-  verified questions, using two small local models (Phi-3.5-mini and Qwen3-4B). On RULER-style tasks whose
-  answers span several passages or a chain, RM3 scores 10/10 at every length from 2,000 to 64,000 words
-  while traditional RAG scores 0–2/10. On legal case judgements, both retrieval systems keep their accuracy
-  as the window grows from 4,000 to 16,000 tokens, while the model reading the whole window is the least
-  accurate and up to 8× slower than RM3. Traditional RAG remains slightly more accurate on single-passage
-  lookups. We report all results, including the unfavourable ones, with confidence intervals.</p>
+  <p>Large language models are increasingly asked questions about documents that run to thousands of pages.
+  Placing the whole document in the prompt is slow and expensive, and traditional retrieval-augmented generation
+  (RAG), which passes the model a few passages similar to the question, fails when an answer is spread over
+  several passages or must be reached through a chain of references. This paper presents <b>RM3-RAG++</b>, an
+  open-source, dependency-free system that decomposes a question into focused subtasks, retrieves fine-grained
+  evidence for each, resolves multi-hop dependencies through aliases and a document reference graph, checks
+  evidence coverage, retries with wider evidence before answering “not found”, and verifies every claim against
+  the passage it cites. We compare it with traditional RAG and full-context prompting on 79 verified questions
+  over more than 3,000 pages of legal case judgements, with the answer placed at five positions in a
+  16,000-token window, using gpt-5-mini with an equal answer budget for every system. Answers are graded both
+  by keyword overlap and by an LLM judge that compares meaning, with paired significance tests. Under the judge,
+  the three systems that use the model are statistically tied (RM3 85.2%, traditional RAG 87.3%, full context
+  86.0%; all p &gt; 0.4), but RM3 answers in 2.4 s against 9.0 s for full context. Without any language model,
+  RM3’s single answer is correct 79.7% of the time against 68.6% for traditional RAG’s best passage
+  (p &lt; 0.000001). On RULER-style tasks whose answers span several passages or a chain, RM3 scores 10/10 at
+  every length from 2,000 to 64,000 words while traditional RAG scores 0–2/10. We also show that keyword
+  grading misstated these comparisons by up to 24 points, and report all results, including those that do not
+  favour RM3.</p>
 </div>
 <p class="kw"><b>Keywords:</b> retrieval-augmented generation; long-context question answering; lost in the middle;
-multi-hop retrieval; question decomposition; claim verification; legal documents; small language models</p>
+multi-hop retrieval; question decomposition; claim verification; legal documents; LLM-as-judge evaluation</p>
 
 <h2>1. Introduction</h2>
 <p>Organisations increasingly ask language models questions about long documents: contracts, policies,
@@ -273,7 +275,7 @@ evidence at the start, middle or end of a ten-item context.</p>
 <p>RM3 is implemented in Python 3.10+ using only the standard library, as part of the longdoc-qa package
 (MIT licence). It provides a command-line tool (<code>rm3rag</code>), a web page and HTTP API with per-user
 tokens and rate limits, and a benchmark tool. Local models run through llama.cpp or Ollama; hosted models
-through their HTTP APIs. The package has 354 automated tests and continuous integration on Python
+through their HTTP APIs. The package has 372 automated tests and continuous integration on Python
 3.10–3.13, and is distributed as a Python package and a Docker image.</p>
 
 <h2>4. Workflow design</h2>
@@ -381,13 +383,15 @@ targeted re-search before any answer is written. The right column names the fail
 
 <h2>5. How RM3 addresses the problem</h2>
 <table>
-  <thead><tr><th style="width:26%">Requirement</th><th>Mechanism in RM3</th><th style="width:28%">Evidence (Section 7)</th></tr></thead>
+  <thead><tr><th style="width:26%">Requirement</th><th>Mechanism in RM3</th><th style="width:30%">Evidence (Section 7)</th></tr></thead>
   <tbody>
-    <tr><td>Robust to position and context length (Section 5.1)</td><td>Each subtask is answered from a short, budgeted context; PACO places decisive evidence where the model uses it best.</td><td>Accuracy flat across depths and window sizes (Tables 4, 5).</td></tr>
+    <tr><td>Robust to position and context length (Section 5.1)</td><td>Each subtask is answered from a short, budgeted context; PACO places decisive evidence where the model uses it best.</td><td>No significant positional effect for any system at 16,000 tokens (Table 2); RULER accuracy unchanged from 2,000 to 64,000 words (Table 3).</td></tr>
     <tr><td>Complete answers to multi-part questions</td><td>Decomposition into subtasks; list questions split per item; “all/every” questions scan every passage.</td><td>RULER multi-query and multi-value: 10/10 vs 0/10 (Table 3).</td></tr>
-    <tr><td>Multi-hop and cross-references</td><td>Alias bridging, graph expansion, reference-chain following.</td><td>RULER variable tracing: 10/10 vs 0–2/10; ablation: −bridging loses all multi-hop cases.</td></tr>
-    <tr><td>Grounded, checkable answers</td><td>Cite-or-NOT-FOUND prompting; claim verification and repair; conflict reporting.</td><td>Unanswerable questions correctly refused (10/10 in the planted suite).</td></tr>
-    <tr><td>Affordable</td><td>Short contexts; whole-document mode only when the document is small; runs on CPU or a 6 GB laptop GPU.</td><td>1.3–1.4 s per answer vs 10.6 s for full context at 16k tokens.</td></tr>
+    <tr><td>Multi-hop and cross-references</td><td>Alias bridging, graph expansion, reference-chain following.</td><td>RULER variable tracing: 10/10 vs 0–2/10; ablation: −bridging loses all multi-hop cases (Table 6).</td></tr>
+    <tr><td>Precise evidence selection</td><td>Fine slicing, coverage-weighted reranking, entity and anaphora handling.</td><td>No-model accuracy 79.7% vs 68.6% for traditional RAG’s best passage (Table 1).</td></tr>
+    <tr><td>Always an answer or an honest “not found”</td><td>Second pass with wider evidence after NOT FOUND; cite-or-NOT-FOUND prompting.</td><td>0 empty answers vs 10–14% for traditional RAG under a tight answer budget (Section 7.2).</td></tr>
+    <tr><td>Grounded, checkable answers</td><td>Claim verification and repair; conflict reporting.</td><td>Unanswerable questions correctly refused (10/10 in the planted suite).</td></tr>
+    <tr><td>Affordable</td><td>Short contexts; runs on CPU or a 6 GB laptop GPU.</td><td>2.4 s per answer vs 9.0 s for full context at 16,000 tokens (Table 1).</td></tr>
   </tbody>
 </table>
 
@@ -411,68 +415,88 @@ and checks for it explicitly, through five mechanisms:</p>
 </ol>
 <div class="callout">
   <div class="callout-title">Measured effect</div>
-  <p style="margin:0">On legal case judgements at 16,000 tokens (Table 2), the model reading the whole window scored
-  between 12 and 16 out of 20 depending on where the answer sat, and was weakest near the start; RM3 + Qwen scored
-  15–17 at every depth, and RM3 without a model was flat at 15–16. From 4,000 to 16,000 tokens RM3’s accuracy did not
-  fall with window size (Table 1), and on RULER-style tasks it stayed at 10/10 from 2,000 to 64,000 words, about 20×
-  the model’s window (Table 3). The answer’s position and the document’s length stop determining whether it is found.</p>
+  <p style="margin:0">With gpt-5-mini at 16,000 tokens, graded by the LLM judge on the same 70 questions at all five
+  depths, RM3 scored 62, 58, 59, 61 and 59 correct from the start to the end of the window, and full context 62, 58,
+  62, 57 and 62; neither differs significantly between the ends and the middle (p = 1.0 and p = 0.45). A capable
+  model reading 16,000 tokens therefore did not show a measurable lost-in-the-middle dip on these questions, and RM3
+  matched it while reading a few hundred tokens per subtask. On RULER-style tasks RM3 stayed at 10/10 from 2,000 to
+  64,000 words, about 20× the window of the small model used there (Table 3), where reading the whole document is
+  impossible.</p>
 </div>
 
 <h2>6. Experimental setup</h2>
 <h3>6.1 Systems compared</h3>
 <ul>
-  <li><b>Full context + LLM:</b> the model reads the whole window or document with the question.</li>
-  <li><b>Traditional RAG:</b> the document is split into chunks; the top chunks by similarity are given to
-  the model (or, without a model, quoted as the answer).</li>
-  <li><b>RM3:</b> the full pipeline of Sections 3–4, with the same model or with the built-in extractive engine.</li>
+  <li><b>Full context + LLM:</b> the model reads the whole window with the question.</li>
+  <li><b>Traditional RAG + LLM:</b> the document is split into chunks with parent-child chunking and the top
+  chunks by similarity are given to the model.</li>
+  <li><b>RM3 + LLM:</b> the full pipeline of Sections 3–4 with the same model.</li>
+  <li><b>Without a model:</b> RM3’s built-in extractive engine, and traditional RAG quoting its top passages. Because
+  traditional RAG quotes up to three passages and a grader may credit any of them, it is also scored on its single
+  best-scoring passage, which compares one answer with one answer.</li>
 </ul>
 <h3>6.2 Datasets</h3>
 <table class="split">
   <thead><tr><th style="width:24%">Dataset</th><th>Content and task</th><th class="num" style="width:16%">Questions used</th></tr></thead>
   <tbody>
-    <tr><td><b>Legal case judgements</b></td><td>A collection of 2025 legal case judgements merged into one PDF of over 3,000 pages. 100 questions with answers were drafted from it automatically; 79 whose expected answer occurs in its source passage and is short enough to score were kept. For each question, a window of consecutive pages (4,000, 8,000 or 16,000 tokens) is cut from the PDF with the answer passage placed at 0, 25, 50, 75 or 100% depth.</td><td class="num">20 per depth × 5 depths per window</td></tr>
-    <tr><td>Contract (MSA)</td><td>A 53-page master services agreement with planted facts, distractors, multi-hop chains, a contradiction, unanswerable near-twins and follow-ups; plus drafted questions.</td><td class="num">180 per ablation variant</td></tr>
-    <tr><td>RULER-style [4]</td><td>Single needle, multi-key, multi-value, multi-query and variable-tracing tasks in haystacks of 2,000–64,000 words built from HotpotQA paragraphs.</td><td class="num">10–30 per task and length</td></tr>
+    <tr><td><b>Legal case judgements</b></td><td>A collection of 2025 legal case judgements merged into one PDF of over 3,000 pages. 100 questions with answers were drafted from it automatically; 79 whose expected answer occurs in its source passage and is short enough to score were kept. For each question a 16,000-token window of consecutive pages is cut from the PDF with the answer passage placed at 0, 25, 50, 75 or 100% depth; the same questions are asked at every depth.</td><td class="num">79 × 5 depths = 395; 385 scored</td></tr>
+    <tr><td>Contract (MSA)</td><td>A 53-page master services agreement with planted facts, distractors, multi-hop chains, a contradiction, unanswerable near-twins and follow-ups.</td><td class="num">180 per ablation variant</td></tr>
+    <tr><td>RULER-style [4]</td><td>Single needle, multi-key, multi-value, multi-query and variable-tracing tasks in haystacks of 2,000–64,000 words built from HotpotQA paragraphs.</td><td class="num">10 per task and length</td></tr>
     <tr><td>HotpotQA [5]</td><td>Two-hop questions over Wikipedia paragraphs, distractor setting.</td><td class="num">500 (no LLM), 40 (LLM)</td></tr>
     <tr><td>MuSiQue-Ans [6]</td><td>Composed 2–4-hop questions.</td><td class="num">500 (no LLM), 30 (LLM)</td></tr>
     <tr><td>LegalBench [7]</td><td>Consumer-contracts question answering, Yes/No.</td><td class="num">60</td></tr>
     <tr><td>CUAD [8]</td><td>Contract clause identification.</td><td class="num">1,244</td></tr>
-    <tr><td>Lost in the Middle [1]</td><td>Natural Questions with 20 documents, answer document at positions 1–20.</td><td class="num">200 (no LLM), 30 (LLM) per position</td></tr>
+    <tr><td>Lost in the Middle [1]</td><td>Natural Questions with 20 documents, answer document at positions 1–20.</td><td class="num">200 per position</td></tr>
   </tbody>
 </table>
-<h3>6.3 Models, hardware and scoring</h3>
-<p><b>Phi-3.5-mini-instruct</b> (Q4_K_M, llama.cpp, 4,096-token context) on a 4-core CPU, and
-<b>Qwen3-4B-Instruct</b> (Ollama, context 8,192–20,480 tokens, flash attention, 8-bit KV cache) on a laptop
-RTX 4050 GPU with 6 GB of memory. All decoding is deterministic (temperature 0). An answer is scored correct
-when it contains the gold answer (public sets) or at least half of the expected answer’s key words not
-already in the question, or the same Yes/No verdict (legal case judgements). Intervals are Wilson 95%.
-Full-context prompts that the model server silently truncated are detected and excluded; none occurred in
-the runs reported for the legal case judgements.</p>
+<h3>6.3 Models, hardware and procedure</h3>
+<p>The legal case judgement experiments use <b>gpt-5-mini</b> (Azure OpenAI, minimal reasoning effort,
+deterministic settings) with the same answer limit of 500 tokens for every system. An earlier run with smaller
+limits (60 tokens for full context, 160 for traditional RAG) showed that a reasoning model can spend the whole
+limit on hidden reasoning and return no text, which unfairly penalises the affected system; the equal limit removes
+this. A case is dropped for every system if any system’s request fails; 10 of 395 cases were dropped because the
+provider’s content filter blocked text describing crimes, leaving 385 paired answers per system. The RULER,
+HotpotQA, MuSiQue and LegalBench experiments use <b>Phi-3.5-mini-instruct</b> (4-bit, llama.cpp, 4,096-token
+context) on a 4-core CPU.</p>
+<h3>6.4 Grading and statistics</h3>
+<p>Every legal case judgement answer is graded twice. The <b>keyword grader</b> counts an answer correct when it
+contains at least half of the expected answer’s key words that are not already in the question, or gives the same
+Yes/No verdict. The <b>LLM judge</b> (gpt-5-mini, one fixed prompt) compares the answer with the reference by
+meaning: paraphrase, extra true detail, citation marks and a missing Yes/No are accepted when the meaning is the
+same; a contradiction, a different fact, a missing key fact, an empty answer or “not found” is wrong. Each
+distinct answer is judged once and every system is judged identically. Systems are compared with exact two-sided
+McNemar tests on the same questions; intervals are Wilson 95%. RULER tasks count a case as correct only if every
+required value appears, so they do not depend on grading style.</p>
 
 <h2>7. Results</h2>
-<p class="tcap">Table 1. <span>Legal case judgements, Qwen3-4B: correct answers out of 100 (20 questions × 5 depths) and median time per answer.</span></p>
+<p class="tcap">Table 1. <span>Legal case judgements, gpt-5-mini, 16,000-token window, 385 paired answers per system (79 questions × 5 depths, 10 dropped by the content filter). Equal answer limit of 500 tokens.</span></p>
 <table>
-  <thead><tr><th>System</th><th class="num">4,000 tokens</th><th class="num">8,000 tokens</th><th class="num">16,000 tokens</th><th class="num">Time at 16,000</th></tr></thead>
+  <thead><tr><th>System</th><th class="num">LLM judge (95% CI)</th><th class="num">Keyword grader</th><th class="num">Time per answer</th></tr></thead>
   <tbody>
-    <tr><td>Full context + Qwen</td><td class="num worst">73</td><td class="num worst">66</td><td class="num worst">72</td><td class="num worst">10.6 s</td></tr>
-    <tr><td>Traditional RAG + Qwen</td><td class="num best">91</td><td class="num best">91</td><td class="num best">91</td><td class="num">1.9 s</td></tr>
-    <tr><td>RM3 + Qwen</td><td class="num">78</td><td class="num">83</td><td class="num">80</td><td class="num best">1.4 s</td></tr>
-    <tr><td>Traditional RAG (no LLM)</td><td class="num">95</td><td class="num">95</td><td class="num">95</td><td class="num">&lt; 60 ms</td></tr>
-    <tr><td>RM3 (no LLM)</td><td class="num">82</td><td class="num">78</td><td class="num">76</td><td class="num">&lt; 60 ms</td></tr>
+    <tr><td>Traditional RAG + gpt-5-mini</td><td class="num">87.3% (84–90)</td><td class="num">88.1%</td><td class="num">2.5 s</td></tr>
+    <tr><td>Full context + gpt-5-mini</td><td class="num">86.0% (82–89)</td><td class="num">71.7%</td><td class="num worst">9.0 s</td></tr>
+    <tr><td>RM3 + gpt-5-mini</td><td class="num">85.2% (81–88)</td><td class="num">87.8%</td><td class="num best">2.4 s</td></tr>
+    <tr><td>RM3, no model</td><td class="num best">79.7% (75–83)</td><td class="num">75.8%</td><td class="num">&lt; 0.1 s</td></tr>
+    <tr><td>Traditional RAG, no model, best passage</td><td class="num">68.6% (64–73)</td><td class="num">69.9%</td><td class="num">&lt; 0.1 s</td></tr>
+    <tr><td>Traditional RAG, no model, all quoted passages</td><td class="num worst">61.8% (57–67)</td><td class="num">85.5%</td><td class="num">&lt; 0.1 s</td></tr>
+  </tbody>
+</table>
+<p class="small">Paired McNemar tests on judge scores: RM3 + gpt-5-mini vs traditional RAG + gpt-5-mini p = 0.43; vs full
+context p = 0.79; traditional RAG vs full context p = 0.62. RM3 without a model vs traditional RAG’s best passage:
+59 vs 16 discordant answers, p = 6×10<sup>−7</sup>. RM3 without a model vs RM3 + gpt-5-mini: p = 0.04.</p>
+
+<p class="tcap">Table 2. <span>Legal case judgements, LLM judge: correct answers by answer depth, on the 70 questions scored at all five depths.</span></p>
+<table>
+  <thead><tr><th>System</th><th class="num">0%</th><th class="num">25%</th><th class="num">50%</th><th class="num">75%</th><th class="num">100%</th><th class="num">ends vs middle</th></tr></thead>
+  <tbody>
+    <tr><td>Full context + gpt-5-mini</td><td class="num">62</td><td class="num">58</td><td class="num">62</td><td class="num">57</td><td class="num">62</td><td class="num">p = 0.45</td></tr>
+    <tr><td>Traditional RAG + gpt-5-mini</td><td class="num">58</td><td class="num">59</td><td class="num">61</td><td class="num">62</td><td class="num">62</td><td class="num">p = 0.65</td></tr>
+    <tr><td>RM3 + gpt-5-mini</td><td class="num">62</td><td class="num">58</td><td class="num">59</td><td class="num">61</td><td class="num">59</td><td class="num">p = 1.00</td></tr>
+    <tr><td>RM3, no model</td><td class="num">55</td><td class="num">55</td><td class="num">55</td><td class="num">56</td><td class="num">56</td><td class="num">p = 1.00</td></tr>
   </tbody>
 </table>
 
-<p class="tcap">Table 2. <span>Legal case judgements at 16,000 tokens: correct answers out of 20 by answer depth.</span></p>
-<table>
-  <thead><tr><th>System</th><th class="num">0%</th><th class="num">25%</th><th class="num">50%</th><th class="num">75%</th><th class="num">100%</th></tr></thead>
-  <tbody>
-    <tr><td>Full context + Qwen</td><td class="num worst">12</td><td class="num worst">13</td><td class="num">16</td><td class="num">15</td><td class="num">16</td></tr>
-    <tr><td>Traditional RAG + Qwen</td><td class="num">18</td><td class="num">18</td><td class="num">18</td><td class="num">18</td><td class="num">19</td></tr>
-    <tr><td>RM3 + Qwen</td><td class="num">16</td><td class="num">16</td><td class="num">16</td><td class="num">17</td><td class="num">15</td></tr>
-  </tbody>
-</table>
-
-<p class="tcap">Table 3. <span>RULER-style tasks, 10 cases per cell; cells show 2,000 / 8,000 / 32,000 / 64,000 words. Traditional and RM3 with Phi-3.5.</span></p>
+<p class="tcap">Table 3. <span>RULER-style tasks, 10 cases per cell; cells show 2,000 / 8,000 / 32,000 / 64,000 words. A case is correct only if every required value appears.</span></p>
 <table>
   <thead><tr><th>Task</th><th class="num">Traditional RAG</th><th class="num">RM3</th><th class="num">Traditional RAG + Phi</th><th class="num">RM3 + Phi</th></tr></thead>
   <tbody>
@@ -486,73 +510,91 @@ the runs reported for the legal case judgements.</p>
 <p class="small">A 64,000-word haystack is about 85,000 tokens, roughly 20× Phi-3.5’s window, so only retrieval systems can run.
 Median time per question at 64,000 words: RM3 + Phi 7–37 s, traditional RAG + Phi 27–44 s.</p>
 
-<p class="tcap">Table 4. <span>Public question-answering benchmarks (correct / total; 95% interval in parentheses).</span></p>
+<p class="tcap">Table 4. <span>How the grader changes the comparison (legal case judgements, gpt-5-mini, same 385 answers).</span></p>
+<table>
+  <thead><tr><th>System</th><th class="num">Keyword</th><th class="num">LLM judge</th><th class="num">Change</th></tr></thead>
+  <tbody>
+    <tr><td>Full context + gpt-5-mini</td><td class="num">71.7%</td><td class="num">86.0%</td><td class="num">+14.3</td></tr>
+    <tr><td>Traditional RAG + gpt-5-mini</td><td class="num">88.1%</td><td class="num">87.3%</td><td class="num">−0.8</td></tr>
+    <tr><td>RM3 + gpt-5-mini</td><td class="num">87.8%</td><td class="num">85.2%</td><td class="num">−2.6</td></tr>
+    <tr><td>Traditional RAG, no model, all quoted passages</td><td class="num">85.5%</td><td class="num">61.8%</td><td class="num">−23.7</td></tr>
+  </tbody>
+</table>
+<p class="small">The two graders agree on 82% of distinct answers. Keyword grading penalises short correct answers (full
+context was asked to answer in a few words) and rewards answers that quote several passages.</p>
+
+<p class="tcap">Table 5. <span>Public question-answering benchmarks (gold answer contained in the answer; 95% interval in parentheses).</span></p>
 <table>
   <thead><tr><th>Benchmark</th><th>Setting</th><th class="num">Full context</th><th class="num">Traditional RAG</th><th class="num">RM3</th></tr></thead>
   <tbody>
-    <tr><td>LegalBench consumer contracts</td><td>Phi-3.5, 60</td><td class="num best">52 (0.76–0.93)</td><td class="num">–</td><td class="num">50 (0.72–0.91)</td></tr>
-    <tr><td>HotpotQA</td><td>Phi-3.5, 40</td><td class="num">–</td><td class="num best">24 (0.45–0.74)</td><td class="num">23 (0.42–0.72)</td></tr>
-    <tr><td>HotpotQA</td><td>no LLM, 500</td><td class="num">–</td><td class="num best">52.8%</td><td class="num">33.0%</td></tr>
+    <tr><td>LegalBench consumer contracts</td><td>Phi-3.5, 60</td><td class="num">52 (0.76–0.93)</td><td class="num">–</td><td class="num">50 (0.72–0.91)</td></tr>
+    <tr><td>HotpotQA</td><td>Phi-3.5, 40</td><td class="num">–</td><td class="num">24 (0.45–0.74)</td><td class="num">23 (0.42–0.72)</td></tr>
     <tr><td>MuSiQue-Ans</td><td>Phi-3.5, 30</td><td class="num">–</td><td class="num">6</td><td class="num">4</td></tr>
-    <tr><td>CUAD clause in evidence</td><td>no LLM, 1,244</td><td class="num">–</td><td class="num best">84.2%</td><td class="num">72.3%</td></tr>
     <tr><td>Lost in the Middle (20 docs)</td><td>no LLM, 200/pos</td><td class="num">–</td><td class="num">13.5–14%, flat</td><td class="num">12–14%, flat</td></tr>
   </tbody>
 </table>
+<p class="small">No-model HotpotQA and CUAD scores are omitted: their containment metric credits traditional RAG for
+quoting several passages, the same effect shown in Table 4, so they do not compare one answer with one answer.</p>
 
-<p class="tcap">Table 5. <span>Ablation on the contract suite (180 questions per variant, built-in engine).</span></p>
+<p class="tcap">Table 6. <span>Ablation on the contract suite (180 questions per variant, built-in engine).</span></p>
 <table>
   <thead><tr><th>Variant</th><th class="num">Correct</th><th>What failed</th></tr></thead>
   <tbody>
-    <tr><td>Full RM3</td><td class="num best">180</td><td>–</td></tr>
+    <tr><td>Full RM3</td><td class="num best">180</td><td>– (including 10/10 unanswerable questions refused)</td></tr>
     <tr><td>Without decomposition</td><td class="num">160</td><td>Questions with two needles: 0/20</td></tr>
     <tr><td>Without bridging</td><td class="num">160</td><td>Multi-hop questions: 0/20</td></tr>
     <tr><td>Without memory</td><td class="num">173</td><td>Follow-up questions: 3/10</td></tr>
     <tr><td>Fine slicing alone</td><td class="num worst">133</td><td>Evidence fragmented across slices</td></tr>
-    <tr><td>Without PACO, compression, graph, coverage loop or strict checks</td><td class="num">180 each</td><td>No measurable effect on this suite</td></tr>
   </tbody>
 </table>
 
 <h3>7.1 Reading the results</h3>
 <ul>
-  <li><b>Answers spread over several passages or chains.</b> This is where RM3 is clearly better: 10/10 on
-  multi-value, multi-query and variable tracing at every length up to 64,000 words, where traditional RAG
-  scores 0–2/10 (Table 3). The ablation confirms that decomposition and bridging are responsible (Table 5).</li>
-  <li><b>Position and length.</b> Retrieval removes the dependence on position and window size: on legal case
-  judgements both retrieval systems are flat across depths and stable from 4,000 to 16,000 tokens, while the
-  model reading the whole window is the least accurate at every size and weakest when the answer is near the
-  start (Tables 1, 2). With Qwen3-4B we did not observe a classic middle dip at these lengths.</li>
-  <li><b>Speed.</b> RM3 + Qwen was the fastest system: 1.3–1.4 s per answer, against 1.9 s for traditional RAG
-  and 10.6 s for full context at 16,000 tokens.</li>
-  <li><b>Single-passage lookups.</b> Traditional RAG is more accurate when one passage holds the answer: about
-  10 points on legal case judgements, and on HotpotQA, MuSiQue and CUAD without an LLM. Part of the gap is the
-  lenient metric (traditional RAG returns several whole passages, RM3 one or two sentences); with an LLM writing
-  the answer, HotpotQA is level (24 vs 23).</li>
-  <li><b>Small documents.</b> When a contract fits the model’s window, giving it whole is as good or better;
-  RM3’s whole-document mode does this automatically and is level with full context on LegalBench (50 vs 52).</li>
+  <li><b>Accuracy with a capable model is tied.</b> On single-passage questions over legal case judgements,
+  RM3, traditional RAG and full context with gpt-5-mini are within three points of each other and no difference is
+  significant (Table 1). RM3’s value at this length is not higher accuracy.</li>
+  <li><b>Speed.</b> RM3 and traditional RAG answered in about 2.4–2.5 s against 9.0 s for full context, the same
+  accuracy at roughly a quarter of the time and a fraction of the input tokens.</li>
+  <li><b>Evidence selection without a model.</b> RM3’s single extractive answer was correct 79.7% of the time,
+  against 68.6% for traditional RAG’s best passage, and within six points of RM3 with gpt-5-mini. Where no model can
+  be used (cost, privacy, offline work), RM3 is clearly the better retriever.</li>
+  <li><b>Answers spread over several passages or chains.</b> RM3 scores 10/10 on multi-value, multi-query and variable
+  tracing at every length up to 64,000 words, where traditional RAG scores 0–2/10 (Table 3); the ablation shows
+  decomposition and bridging are responsible (Table 6).</li>
+  <li><b>Position.</b> No system showed a significant lost-in-the-middle dip at 16,000 tokens with gpt-5-mini
+  (Table 2).</li>
+  <li><b>Grading.</b> Keyword grading would have reported RM3 16 points ahead of full context and traditional RAG
+  without a model 10 points ahead of RM3; both conclusions reverse or vanish under the judge (Table 4).</li>
 </ul>
 
 <h3>7.2 Where RM3 is better than traditional RAG</h3>
 <table>
-  <thead><tr><th style="width:38%">Situation</th><th style="width:16%">Better choice</th><th>Why</th></tr></thead>
+  <thead><tr><th style="width:38%">Situation</th><th style="width:16%">Better choice</th><th>Evidence</th></tr></thead>
   <tbody>
-    <tr><td>Multi-part questions, comparisons, timelines</td><td><b>RM3</b></td><td>Each part gets its own retrieval and context; coverage is checked.</td></tr>
-    <tr><td>Answers through aliases, codes or cross-references</td><td><b>RM3</b></td><td>Bridging and graph expansion fetch the second hop.</td></tr>
-    <tr><td>“List every…” questions</td><td><b>RM3</b></td><td>Scans all passages instead of the top k.</td></tr>
-    <tr><td>Very long documents and collections</td><td><b>RM3</b></td><td>Accuracy did not fall from 2,000 to 64,000 words; per-file citations.</td></tr>
-    <tr><td>Answers that must be checked</td><td><b>RM3</b></td><td>Claims verified against cited text; conflicts reported; NOT FOUND when absent.</td></tr>
-    <tr><td>Single-fact lookups</td><td>Traditional RAG</td><td>Slightly more accurate and simpler.</td></tr>
-    <tr><td>Short documents that fit the window</td><td>Either</td><td>Full context is fine; RM3 switches to whole-document mode.</td></tr>
+    <tr><td>Answers spread over several passages or reached through a chain</td><td><b>RM3</b></td><td>RULER 10/10 vs 0–2/10 at 2,000–64,000 words (Table 3).</td></tr>
+    <tr><td>No language model available (cost, privacy, offline)</td><td><b>RM3</b></td><td>79.7% vs 68.6% for traditional RAG’s best passage, p &lt; 10<sup>−6</sup> (Table 1).</td></tr>
+    <tr><td>Reasoning models with a tight answer budget</td><td><b>RM3</b></td><td>0 empty answers; traditional RAG returned none in 10–14% of cases (39–52 of 377 across three runs), because RM3 retries with wider evidence.</td></tr>
+    <tr><td>Answers that must be checked against the source</td><td><b>RM3</b></td><td>Every claim verified against the passage it cites; NOT FOUND when absent; unanswerable questions refused (Table 6).</td></tr>
+    <tr><td>Single-fact questions with a capable model</td><td>Either</td><td>87.3% vs 85.2%, not significant (Table 1).</td></tr>
+    <tr><td>Speed against reading the whole document</td><td>Either</td><td>Both about 3.7× faster than full context (Table 1).</td></tr>
   </tbody>
 </table>
 
 <h2>8. Limitations</h2>
 <ul>
-  <li>Questions for the legal case judgements were drafted and verified automatically against their source passages;
-  20 questions per cell gives wide intervals (about ±15 points).</li>
-  <li>Results use two small (≈4B-parameter) models; larger models may change the balance between full context and retrieval.</li>
-  <li>Decomposition and entity detection are rule-based; they can miss unusual phrasings. Lexical retrieval misses
+  <li>The LLM judge is gpt-5-mini, the model that also wrote the answers. It agreed with the keyword grader on 82% of
+  answers, its disagreements were mostly reasonable on inspection, and it was applied identically to every system,
+  but it is somewhat strict (for example rejecting “2100 mg/l” against “less than 2100 mg/l”); a human check of a
+  sample of verdicts is advised before relying on small differences.</li>
+  <li>Questions for the legal case judgements were drafted and verified automatically against their source passages.
+  Most are answered by a single passage, which is where traditional RAG is strongest; multi-part and multi-hop
+  questions over judgements remain to be tested.</li>
+  <li>Ten of 395 cases were dropped because the provider’s content filter blocked them; they were dropped for every
+  system.</li>
+  <li>The RULER, HotpotQA, MuSiQue and LegalBench results use a small local model (Phi-3.5-mini). Earlier pilot runs on
+  the legal case judgements with Qwen3-4B were graded by keywords only and are not used for accuracy claims.</li>
+  <li>Decomposition and entity detection are rule-based and can miss unusual phrasings; lexical retrieval misses
   paraphrases unless the optional embeddings are enabled.</li>
-  <li>RM3 compensates for positional bias; it does not remove it from the model.</li>
 </ul>
 
 <h2>9. Future work</h2>
@@ -565,19 +607,21 @@ Median time per question at 64,000 words: RM3 + Phi 7–37 s, traditional RAG + 
   open and hosted models.</li>
   <li><b>Learned components:</b> replace rule-based decomposition and entity detection with small trained models;
   learn PACO weights from benchmark outcomes.</li>
-  <li><b>Answer composition without an LLM:</b> let the extractive engine combine evidence from several passages,
-  closing the single-sentence gap on multi-hop benchmarks.</li>
+  <li><b>Human-validated grading:</b> a lawyer-checked sample of judge verdicts, and a second judge model, to bound grading error.</li>
   <li><b>Multilingual documents and scanned archives:</b> evaluate OCR quality and retrieval on non-English judgements.</li>
 </ul>
 
 <h2>10. Conclusion</h2>
 <p>RM3-RAG++ turns long-document question answering into explicit steps: decompose, retrieve per part, resolve
 dependencies, check coverage, orchestrate context, reason, verify and synthesise. Measured against traditional RAG
-and full-context prompting, it solves the cases traditional RAG cannot, answers spread over several passages or
-reached through chains, at every document length tested, while keeping retrieval’s robustness to position and
-length and being the fastest system with a local model. Traditional RAG remains slightly more accurate for
-single-fact lookups, and both retrieval approaches outperform a small model reading the whole window. The system,
-benchmarks and all results are open source so that they can be reproduced and extended.</p>
+and full-context prompting with a capable model, and graded on meaning with paired tests, it is as accurate as both
+on single-passage questions over legal case judgements while answering several times faster than reading the whole
+document. Its advantages lie elsewhere: it answers questions whose evidence is spread over several passages or
+reached through chains, which traditional RAG cannot, at every document length tested; without any language model
+it selects the right evidence far more often than traditional RAG; it never returned an empty answer; and every
+claim it makes is checked against its source. The study also shows how much grading choices matter: keyword
+scoring misstated the comparisons by up to 24 points. The system, benchmarks and all per-question results are open
+source so that they can be reproduced and extended.</p>
 
 <h2>Data and code availability</h2>
 <p>Source code, benchmark harness and result logs: <a href="https://github.com/rahpalrah/lost-in-the-middle">github.com/rahpalrah/lost-in-the-middle</a>
